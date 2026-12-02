@@ -1,0 +1,29 @@
+[project]
+name = "blocksignal-pipeline"
+version = "0.1.0"
+description = "Reproducible Ethereum mempool data acquisition and inclusion research"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx",
+    "polars",
+    "pyarrow",
+]
+
+[project.scripts]
+blocksignal = "blocksignal.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["pipelines/blocksignal"]
+
+[tool.pytest.ini_options]
+pythonpath = ["pipelines"]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

@@ -1,0 +1,39 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: services/api/Dockerfile
+    environment:
+      API_BIND: 0.0.0.0:8080
+      API_CORS_ORIGIN: ${API_CORS_ORIGIN:-http://localhost:3000}
+    ports:
+      - "${API_PORT:-8080}:8080"
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
+    environment:
+      BLOCKSIGNAL_COVERAGE_FILE: /data/manifests/coverage.json
+      BLOCKSIGNAL_TIMING_FILE: /data/aggregates/daily-inclusion-timing.json
+    volumes:
+      - ./datasets:/data:ro
+      - ./models/registry:/models/registry:ro
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_started
+    restart: unless-stopped
+
+  pipeline:
+    build:
+      context: .
+      dockerfile: pipelines/Dockerfile
+    profiles: [pipeline]
+    volumes:
+      - ./datasets:/app/datasets
+      - ./models:/app/models

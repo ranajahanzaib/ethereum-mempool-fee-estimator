@@ -1,0 +1,14 @@
+.git
+.next
+node_modules
+.pnpm-store
+.venv
+venv
+target
+__pycache__
+*.py[cod]
+.env*
+PLAN.md
+datasets
+models/artifacts
+models/reports/generated
