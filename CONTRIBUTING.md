@@ -1,46 +1,29 @@
-## Contributing
+# Contributing
 
-We welcome contributions of all kinds to improve this project! Here's how you can get involved:
+Contributions that improve the data pipeline, protocol correctness, research methodology, accessibility, or documentation are welcome. For larger changes, open an issue first to discuss scope and evidence requirements.
 
-1. **Fork the Repository**: Start by forking the repository to your GitHub account.
+## Development setup
 
-2. **Clone Your Fork**: Clone the forked repository to your local machine:
+```bash
+git clone https://github.com/ranajahanzaib/ethereum-mempool-fee-estimator.git
+cd ethereum-mempool-fee-estimator
+make setup
+```
 
-   ```bash
-   git clone <repo_url>
-   cd repo_dir
-   ```
+Create a feature branch before making changes. Keep downloaded datasets, model artifacts, credentials, and local environment files out of commits.
 
-3. **Create a Branch**: Create a new branch for your feature or bug fix:
+## Validation
 
-   ```bash
-   git checkout -b feature-name
-   ```
+Run the checks relevant to the change before opening a pull request:
 
-4. **Make Changes**: Make your changes to the codebase. Be sure to follow existing code style and conventions.
+```bash
+make test
+make lint
+make build
+```
 
-5. **Commit Changes**: Commit your changes with a clear and descriptive message:
+Changes to data processing should include deterministic fixture tests. Changes to analytical claims must preserve source provenance, point-in-time boundaries, timestamp ambiguity, and censoring semantics. Do not add fabricated observations, predictions, metrics, or benchmark results. Keep wei quantities exact and do not classify unknown transactions as dropped or right-censored without evidence.
 
-   ```bash
-   git commit -m "Add detailed description of the changes"
-   ```
+## Pull requests and issues
 
-6. **Push Changes**: Push your changes to your fork:
-
-   ```bash
-   git push origin feature-name
-   ```
-
-7. **Submit a Pull Request**: Open a pull request from your branch to the main repository's branch. Include a detailed description of your changes and the problem they solve.
-
-8. **Review and Feedback**: Participate in the review process. Make any requested changes, and your contribution will be merged!
-
-### Guidelines
-
-- Ensure your code follows the existing style and conventions.
-- Include tests for any new functionality or bug fixes.
-- Write clear, concise commit messages and pull request descriptions.
-
-### Issues
-
-Feel free to report bugs or suggest enhancements by creating an issue. Be sure to include detailed information about the problem and, if possible, steps to reproduce it.
+Describe the problem, the change, and the validation performed. Include screenshots for visible interface changes and document any data or API contract changes. Report reproducible bugs with the command or workflow, expected behavior, actual behavior, and relevant environment details. Do not include API keys, private URLs, or sensitive data in issues or pull requests.

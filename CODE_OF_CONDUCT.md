@@ -58,10 +58,9 @@ representative at an online or offline event.
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement at
-[INSERT CONTACT METHOD].
-All complaints will be reviewed and investigated promptly and fairly.
+Instances of abusive, harassing, or otherwise unacceptable behavior can be
+reported privately through the repository's [GitHub Security Advisories](https://github.com/ranajahanzaib/ethereum-mempool-fee-estimator/security/advisories/new).
+Reports will be reviewed and handled with care for the privacy of those involved.
 
 All community leaders are obligated to respect the privacy and security of the
 reporter of any incident.
