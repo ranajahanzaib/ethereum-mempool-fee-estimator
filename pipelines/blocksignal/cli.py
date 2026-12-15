@@ -9,6 +9,7 @@ from zipfile import BadZipFile, ZipFile
 
 import hashlib
 
+from .families import build_replacement_families
 from .ingest import acquire
 from .process import aggregate_inclusion_timing, normalize
 
@@ -32,6 +33,9 @@ def main():
     aggregate = commands.add_parser("aggregate-timing", help="compute daily descriptive inclusion-delay aggregates")
     aggregate.add_argument("--data-dir", type=Path, default=Path("datasets"))
     aggregate.add_argument("--output", type=Path)
+    families = commands.add_parser("build-families", help="export observed same-nonce competition and fee bumps")
+    families.add_argument("--data-dir", type=Path, default=Path("datasets"))
+    families.add_argument("--output", type=Path)
     train = commands.add_parser("train-baseline", help="train only when censoring-aware labels are available")
     train.add_argument("--data-dir", type=Path, default=Path("datasets"))
     args = parser.parse_args()
@@ -58,6 +62,11 @@ def main():
         try:
             print(json.dumps(aggregate_inclusion_timing(args.data_dir, args.output), indent=2))
         except FileNotFoundError as error:
+            parser.error(str(error))
+    elif args.command == "build-families":
+        try:
+            print(json.dumps(build_replacement_families(args.data_dir, args.output), indent=2))
+        except (FileNotFoundError, ValueError) as error:
             parser.error(str(error))
     elif args.command == "validate":
         archives = sorted((args.data_dir / "raw").glob("*.csv.zip"))
