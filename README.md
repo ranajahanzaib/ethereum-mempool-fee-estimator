@@ -69,6 +69,8 @@ uv run blocksignal aggregate-timing --data-dir datasets
 uv run blocksignal build-families --data-dir datasets
 ```
 
+The [submission-time feature guide](docs/feature-engineering.md) explains the feature registry and optional base-fee snapshots.
+
 The [same-nonce family export](docs/replacement-families.md) reports observed competition and execution fee bumps without inferring cancellation or eviction. It requires additional temporary disk space.
 
 The research profile requests six months by default. The reference run used about 19 GB for compressed archives and 31 GB for normalized Parquet; allow additional disk space for processing. This version acquires metadata CSV ZIPs only. It does not acquire execution-layer blocks or source-log archives.

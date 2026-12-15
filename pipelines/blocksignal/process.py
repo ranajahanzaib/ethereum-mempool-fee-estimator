@@ -9,6 +9,8 @@ from pathlib import Path
 
 import polars as pl
 
+from .features import add_submission_features, attach_known_base_fees
+
 ALIASES = {
     "chain_id": "chain_id", "timestamp_ms": "observed_at_ms", "hash": "tx_hash",
     "from": "sender", "to": "recipient", "value": "value_wei", "nonce": "nonce",
@@ -20,7 +22,7 @@ ALIASES = {
 }
 
 
-def normalize(archive: Path, output: Path) -> dict:
+def normalize(archive: Path, output: Path, base_fee_snapshots: pl.DataFrame | None = None) -> dict:
     """Normalize one metadata archive. Decimal protocol quantities remain strings."""
     output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(archive) as zipped:
@@ -57,6 +59,9 @@ def normalize(archive: Path, output: Path) -> dict:
         .otherwise(pl.lit("unknown_outcome")).alias("outcome"),
         pl.lit("flashbots_mempool_dumpster").alias("outcome_provenance"),
     ).unique(subset=["tx_hash"], keep="first")
+    if base_fee_snapshots is not None:
+        frame = attach_known_base_fees(frame, base_fee_snapshots)
+    frame = add_submission_features(frame)
     frame.write_parquet(output, compression="zstd", statistics=True)
     schema_json = json.dumps([(name, str(dtype)) for name, dtype in frame.schema.items()], separators=(",", ":"))
     result = {"path": str(output), "rows": frame.height, "columns": frame.columns,
