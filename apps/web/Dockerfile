@@ -1,6 +1,6 @@
-FROM node:lts-slim AS build
+FROM node:22-slim AS build
 WORKDIR /app
-RUN corepack enable && corepack prepare pnpm@10.6.3 --activate
+RUN npm install --global pnpm@10.6.3
 COPY pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY apps/web/package.json apps/web/package.json
 COPY packages packages
@@ -10,7 +10,7 @@ ARG NEXT_PUBLIC_API_URL=http://localhost:8080
 ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
 RUN pnpm --dir apps/web build
 
-FROM node:lts-slim AS runtime
+FROM node:22-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 RUN groupadd --system app && useradd --system --gid app --home-dir /nonexistent app
