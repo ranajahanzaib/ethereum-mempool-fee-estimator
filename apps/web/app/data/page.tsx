@@ -1,5 +1,5 @@
 import { loadCoverage } from "../../lib/coverage";
-import { WorkspacePage } from "../workspace-rail";
+import { WorkspacePage } from "../workspace-page";
 import { CoverageView } from "./coverage-view";
 
 export const dynamic = "force-dynamic";

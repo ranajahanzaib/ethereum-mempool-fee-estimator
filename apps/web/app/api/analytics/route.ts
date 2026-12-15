@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { filterWindow, isTimeWindow } from "../../../lib/workspace-navigation";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +23,8 @@ export async function GET(request: Request) {
         return new Response("No daily timing rows are available.\n", {
           status: 404,
         });
+      const window = params.get("window");
+      const selected = isTimeWindow(window) ? filterWindow(daily as { date: string }[], window) : daily;
       const fields = [
         "date",
         "rows",
@@ -40,7 +43,7 @@ export async function GET(request: Request) {
       const csv =
         [
           ...(params.get("header") === "0" ? [] : [fields.join(delimiter)]),
-          ...daily.map((row: Record<string, unknown>) =>
+          ...selected.map((row: Record<string, unknown>) =>
             fields.map((field) => cell(row[field])).join(delimiter),
           ),
         ].join("\r\n") + "\r\n";

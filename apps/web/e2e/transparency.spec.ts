@@ -22,7 +22,7 @@ test("methodology explains fee eligibility interactively", async ({ page }) => {
 
 test("preferences persist and affect the fee form and CSV export", async ({ page, request }) => {
   await page.goto("/settings");
-  await page.getByLabel("Theme").selectOption("light");
+  await page.getByRole("combobox", { name: "Theme", exact: true }).selectOption("light");
   await page.getByLabel("Fee units").selectOption("gwei");
   await page.getByLabel("Default horizon").selectOption("60");
   await page.getByLabel("Base fee (wei)").fill("1000000000");

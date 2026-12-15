@@ -3,6 +3,8 @@
 import { useState } from "react";
 import type { CoverageData, Partition } from "../../lib/coverage";
 import { usePreferences } from "../preferences-provider";
+import { useWorkspaceWindow } from "../workspace-shell";
+import { filterWindow } from "../../lib/workspace-navigation";
 
 const number = (n: number | null | undefined) => n == null ? "Unavailable" : n.toLocaleString("en-US");
 const rate = (n: number | null | undefined, total: number | null | undefined) =>
@@ -21,22 +23,25 @@ function timestamp(value: string | null, local: boolean) {
 
 export function CoverageView({ data }: { data: CoverageData }) {
   const { preferences, ready } = usePreferences();
+  const { window } = useWorkspaceWindow();
+  const partitions = filterWindow(data.partitions, window);
   const [source, setSource] = useState("");
-  const [selected, setSelected] = useState(data.partitions.at(-1)?.date ?? "");
-  const item = data.partitions.find((p) => p.date === selected);
+  const [selected, setSelected] = useState(partitions.at(-1)?.date ?? "");
+  const activeDate = partitions.some((p) => p.date === selected) ? selected : partitions.at(-1)?.date ?? "";
+  const item = partitions.find((p) => p.date === activeDate);
   const months = new Map<string, Partition[]>();
-  for (const p of data.partitions) {
+  for (const p of partitions) {
     const month = p.date.slice(0, 7);
     months.set(month, [...(months.get(month) ?? []), p]);
   }
-  const normalized = data.partitions.filter((p) => state(p) === "normalized");
+  const normalized = partitions.filter((p) => state(p) === "normalized");
   const sum = (field: "rows" | "included" | "unknown" | "ambiguous") => {
     const values = normalized.map((p) => p[field]).filter((n): n is number => n !== null);
     return values.length ? values.reduce((a, b) => a + b, 0) : null;
   };
   const rows = sum("rows");
   const quality = item?.quality;
-  const sourceValues = [...new Set(data.partitions.flatMap((p) => Object.keys(p.quality?.source_values ?? {})))].sort();
+  const sourceValues = [...new Set(partitions.flatMap((p) => Object.keys(p.quality?.source_values ?? {})))].sort();
   const qualityDays = normalized.filter((p) => p.quality !== null);
   const distinct = qualityDays.length ? qualityDays.reduce((n, p) => n + (p.quality?.unique_hashes ?? 0), 0) : null;
   return (
@@ -46,8 +51,8 @@ export function CoverageView({ data }: { data: CoverageData }) {
         <h2>Dataset coverage</h2>
         <p>{data.source} · Archive availability is limited to the published source manifest.</p>
         <div className="metric-grid">
-          {[["Normalized days", number(normalized.length)], ["Calendar days", number(data.partitions.length)],
-            ["Observation rows", number(rows)], ["Missing days", number(data.partitions.filter((p) => state(p) === "missing").length)],
+          {[["Normalized days", number(normalized.length)], ["Calendar days", number(partitions.length)],
+            ["Observation rows", number(rows)], ["Missing days", number(partitions.filter((p) => state(p) === "missing").length)],
             ["Included metadata", number(sum("included"))], ["Unknown outcomes", number(sum("unknown"))],
             ["Timing ambiguous", rate(sum("ambiguous"), rows)], ["Daily distinct hashes", number(distinct)], ["Censoring rate", "Unavailable"]].map(([label, value]) =>
             <div className="metric" key={label}><small>{label}</small><strong>{value}</strong></div>)}
@@ -63,13 +68,13 @@ export function CoverageView({ data }: { data: CoverageData }) {
               <div className="calendar-grid">
                 {["M", "T", "W", "T", "F", "S", "S"].map((d, i) => <small key={i}>{d}</small>)}
                 {Array.from({ length: (new Date(days[0].date + "T00:00:00Z").getUTCDay() + 6) % 7 }, (_, i) => <span key={i} />)}
-                {days.map((p) => <button key={p.date} className={`day-cell ${state(p)}`} aria-pressed={selected === p.date}
+                {days.map((p) => <button key={p.date} className={`day-cell ${state(p)}`} aria-pressed={activeDate === p.date}
                   aria-label={`${p.date}: ${state(p)}`} onClick={() => setSelected(p.date)}>{p.date.slice(-2)}<small>{state(p)[0].toUpperCase()}</small></button>)}
               </div>
             </div>
           ))}
         </div>
-        {!data.partitions.length && <p>No coverage dates are available.</p>}
+        {!partitions.length && <p>No coverage dates are available.</p>}
       </section>
       <section className="reference-card">
         <h2>Source availability timeline</h2>
@@ -80,11 +85,11 @@ export function CoverageView({ data }: { data: CoverageData }) {
         </select></label>
         {!sourceValues.length && <p className="reference-note">Per-observation source values are unavailable in the current quality snapshot.</p>}
         <div className="source-timeline" aria-label="Source availability by day">
-          {data.partitions.map((p) => {
+          {partitions.map((p) => {
             const status = source ? (!p.quality || p.quality.source_values[source] == null ? "missing" : "normalized") : state(p);
             const description = source ? (!p.quality || p.quality.source_values[source] == null ? "value not listed" : `${number(p.quality.source_values[source])} observations`) : status;
             return <button key={p.date} className={`timeline-cell ${status}`} title={`${p.date}: ${description}`}
-              aria-label={`${p.date}: ${description}`} aria-pressed={selected === p.date} onClick={() => setSelected(p.date)} />;
+              aria-label={`${p.date}: ${description}`} aria-pressed={activeDate === p.date} onClick={() => setSelected(p.date)} />;
           })}
         </div>
         <a href="https://mempool-dumpster.flashbots.net/ethereum/mainnet/" target="_blank" rel="noreferrer">Flashbots source index ↗</a>
@@ -92,8 +97,8 @@ export function CoverageView({ data }: { data: CoverageData }) {
       <section className="reference-card">
         <h2>Partition and manifest inspector</h2>
         {item ? <>
-          <label className="reference-label">Partition date<select value={selected} onChange={(e) => setSelected(e.target.value)}>
-            {[...data.partitions].reverse().map((p) => <option key={p.date} value={p.date}>{p.date}</option>)}
+          <label className="reference-label">Partition date<select value={activeDate} onChange={(e) => setSelected(e.target.value)}>
+            {[...partitions].reverse().map((p) => <option key={p.date} value={p.date}>{p.date}</option>)}
           </select></label>
           <dl className="inspector">
             {[

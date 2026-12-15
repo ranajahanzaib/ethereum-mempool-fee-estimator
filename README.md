@@ -69,7 +69,7 @@ uv run blocksignal aggregate-timing --data-dir datasets
 uv run blocksignal build-families --data-dir datasets
 ```
 
-The [frontend workspace guide](docs/frontend-stack.md) describes the shared packages and development checks. The [coverage guide](docs/data-quality.md#coverage-workspace) and [workspace preferences](docs/workspace-preferences.md) describe the data, methodology and settings routes.
+The [frontend workspace guide](docs/frontend-stack.md) describes the shared packages and development checks. The [workspace shell guide](docs/workspace-shell.md) covers navigation and keyboard controls. The [coverage guide](docs/data-quality.md#coverage-workspace) and [workspace preferences](docs/workspace-preferences.md) describe the data, methodology and settings routes.
 
 The [analytical storage guide](docs/analytics.md) covers indexed DuckDB summaries, partitioned exports and bounded queries.
 
