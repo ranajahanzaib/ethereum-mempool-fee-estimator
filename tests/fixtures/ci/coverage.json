@@ -1,0 +1,9 @@
+{
+  "status": "fixture",
+  "date": "2024-01-12",
+  "rows": 1278,
+  "available_days": 12,
+  "requested_days": 12,
+  "missing_days": 0,
+  "same_slot_ambiguous_rows": 0
+}
