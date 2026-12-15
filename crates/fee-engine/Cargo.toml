@@ -8,3 +8,4 @@ alloy-primitives = { version = "1", default-features = false, features = ["std"]
 
 [dev-dependencies]
 proptest = "1"
+serde_json = "1.0.157"

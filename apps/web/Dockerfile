@@ -1,6 +1,6 @@
 FROM node:lts-slim AS build
 WORKDIR /app
-RUN corepack enable
+RUN corepack enable && corepack prepare pnpm@10.6.3 --activate
 COPY pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY apps/web/package.json apps/web/package.json
 COPY packages packages
@@ -13,7 +13,7 @@ RUN pnpm --dir apps/web build
 FROM node:lts-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
-RUN corepack enable && groupadd --system app && useradd --system --gid app --home-dir /nonexistent app
+RUN groupadd --system app && useradd --system --gid app --home-dir /nonexistent app
 COPY --from=build --chown=app:app /app/node_modules ./node_modules
 COPY --from=build --chown=app:app /app/packages ./packages
 COPY --from=build --chown=app:app /app/apps/web/node_modules ./apps/web/node_modules
@@ -22,4 +22,5 @@ COPY --from=build --chown=app:app /app/pnpm-workspace.yaml ./pnpm-workspace.yaml
 COPY --from=build --chown=app:app /app/pnpm-lock.yaml ./pnpm-lock.yaml
 USER app
 EXPOSE 3000
-CMD ["pnpm", "--dir", "apps/web", "start", "--hostname", "0.0.0.0"]
+WORKDIR /app/apps/web
+CMD ["node", "node_modules/next/dist/bin/next", "start", "--hostname", "0.0.0.0"]

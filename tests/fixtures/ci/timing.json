@@ -1,0 +1,133 @@
+{
+  "status": "fixture",
+  "time_basis": "Synthetic test fixture",
+  "totals": {
+    "days": 12,
+    "rows": 1278,
+    "timing_ambiguous_rows": 0,
+    "zero_delay_rows": 0,
+    "positive_delay_rows": 1278
+  },
+  "daily": [
+    {
+      "date": "2024-01-01",
+      "rows": 101,
+      "unknown_delay_rows": 0,
+      "timing_ambiguous_rows": 0,
+      "zero_delay_rows": 0,
+      "positive_delay_rows": 101,
+      "nonnegative_p50_ms": 1000,
+      "nonnegative_p90_ms": 2000
+    },
+    {
+      "date": "2024-01-02",
+      "rows": 102,
+      "unknown_delay_rows": 0,
+      "timing_ambiguous_rows": 0,
+      "zero_delay_rows": 0,
+      "positive_delay_rows": 102,
+      "nonnegative_p50_ms": 2000,
+      "nonnegative_p90_ms": 4000
+    },
+    {
+      "date": "2024-01-03",
+      "rows": 103,
+      "unknown_delay_rows": 0,
+      "timing_ambiguous_rows": 0,
+      "zero_delay_rows": 0,
+      "positive_delay_rows": 103,
+      "nonnegative_p50_ms": 3000,
+      "nonnegative_p90_ms": 6000
+    },
+    {
+      "date": "2024-01-04",
+      "rows": 104,
+      "unknown_delay_rows": 0,
+      "timing_ambiguous_rows": 0,
+      "zero_delay_rows": 0,
+      "positive_delay_rows": 104,
+      "nonnegative_p50_ms": 4000,
+      "nonnegative_p90_ms": 8000
+    },
+    {
+      "date": "2024-01-05",
+      "rows": 105,
+      "unknown_delay_rows": 0,
+      "timing_ambiguous_rows": 0,
+      "zero_delay_rows": 0,
+      "positive_delay_rows": 105,
+      "nonnegative_p50_ms": 5000,
+      "nonnegative_p90_ms": 10000
+    },
+    {
+      "date": "2024-01-06",
+      "rows": 106,
+      "unknown_delay_rows": 0,
+      "timing_ambiguous_rows": 0,
+      "zero_delay_rows": 0,
+      "positive_delay_rows": 106,
+      "nonnegative_p50_ms": 6000,
+      "nonnegative_p90_ms": 12000
+    },
+    {
+      "date": "2024-01-07",
+      "rows": 107,
+      "unknown_delay_rows": 0,
+      "timing_ambiguous_rows": 0,
+      "zero_delay_rows": 0,
+      "positive_delay_rows": 107,
+      "nonnegative_p50_ms": 7000,
+      "nonnegative_p90_ms": 14000
+    },
+    {
+      "date": "2024-01-08",
+      "rows": 108,
+      "unknown_delay_rows": 0,
+      "timing_ambiguous_rows": 0,
+      "zero_delay_rows": 0,
+      "positive_delay_rows": 108,
+      "nonnegative_p50_ms": 8000,
+      "nonnegative_p90_ms": 16000
+    },
+    {
+      "date": "2024-01-09",
+      "rows": 109,
+      "unknown_delay_rows": 0,
+      "timing_ambiguous_rows": 0,
+      "zero_delay_rows": 0,
+      "positive_delay_rows": 109,
+      "nonnegative_p50_ms": 9000,
+      "nonnegative_p90_ms": 18000
+    },
+    {
+      "date": "2024-01-10",
+      "rows": 110,
+      "unknown_delay_rows": 0,
+      "timing_ambiguous_rows": 0,
+      "zero_delay_rows": 0,
+      "positive_delay_rows": 110,
+      "nonnegative_p50_ms": 10000,
+      "nonnegative_p90_ms": 20000
+    },
+    {
+      "date": "2024-01-11",
+      "rows": 111,
+      "unknown_delay_rows": 0,
+      "timing_ambiguous_rows": 0,
+      "zero_delay_rows": 0,
+      "positive_delay_rows": 111,
+      "nonnegative_p50_ms": 11000,
+      "nonnegative_p90_ms": 22000
+    },
+    {
+      "date": "2024-01-12",
+      "rows": 112,
+      "unknown_delay_rows": 0,
+      "timing_ambiguous_rows": 0,
+      "zero_delay_rows": 0,
+      "positive_delay_rows": 112,
+      "nonnegative_p50_ms": 12000,
+      "nonnegative_p90_ms": 24000
+    }
+  ]
+}
