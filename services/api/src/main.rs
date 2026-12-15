@@ -133,7 +133,7 @@ async fn calculate_next_base_fee(
             FeeError::InvalidGasLimit => "parent_gas_limit must be at least 5000",
             FeeError::GasUsedExceedsGasLimit => "parent_gas_used cannot exceed parent_gas_limit",
             FeeError::ArithmeticOverflow => "base fee calculation exceeds uint256 bounds",
-            FeeError::PriorityFeeExceedsMaxFee => "invalid fee parameters",
+            _ => "invalid fee parameters",
         };
         (StatusCode::BAD_REQUEST, message.to_string())
     })?;
