@@ -24,6 +24,7 @@ target/
 /datasets/normalized/
 /datasets/processed/
 /datasets/aggregates/
+/datasets/analytics/
 /datasets/manifests/*.json
 /models/artifacts/
 /models/reports/generated/

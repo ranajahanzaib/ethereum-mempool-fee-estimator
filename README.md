@@ -69,6 +69,8 @@ uv run blocksignal aggregate-timing --data-dir datasets
 uv run blocksignal build-families --data-dir datasets
 ```
 
+The [analytical storage guide](docs/analytics.md) covers indexed DuckDB summaries, partitioned exports and bounded queries.
+
 The [submission-time feature guide](docs/feature-engineering.md) explains the feature registry and optional base-fee snapshots.
 
 The [same-nonce family export](docs/replacement-families.md) reports observed competition and execution fee bumps without inferring cancellation or eviction. It requires additional temporary disk space.

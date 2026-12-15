@@ -1,0 +1,290 @@
+"""Indexed DuckDB summaries and date-partitioned Parquet exports."""
+from __future__ import annotations
+
+import json
+import os
+import platform
+import shutil
+import time
+from collections.abc import Callable
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import duckdb
+import pyarrow.parquet as pq
+
+RESOLUTIONS = {"second": 1_000, "minute": 60_000, "hour": 3_600_000, "day": 86_400_000, "block": None}
+MAX_QUERY_ROWS = 10_000
+FORMAT_VERSION = 1
+REQUIRED_COLUMNS = {"chain_id", "observed_at_ms", "block_number", "inclusion_delay_ms"}
+
+METRICS = """
+    count(*) AS observed_transactions,
+    count(*) FILTER (WHERE block_number > 0) AS included_transactions,
+    count(*) FILTER (WHERE block_number IS NULL OR block_number <= 0) AS unknown_outcome_transactions,
+    count(*) FILTER (WHERE block_number > 0 AND inclusion_delay_ms < 0) AS ambiguous_delay_transactions,
+    count(valid_delay) AS nonnegative_delay_count,
+    avg(valid_delay) AS mean_delay_ms,
+    quantile_cont(valid_delay, [0.5, 0.9]) AS delay_quantiles,
+    min(observed_at_ms) AS first_observed_at_ms,
+    max(observed_at_ms) AS last_observed_at_ms
+"""
+
+
+def _literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _summary_sql(resolution: str) -> str:
+    width = RESOLUTIONS[resolution]
+    bucket = f"(observed_at_ms // {width}) * {width}" if width else "block_number"
+    condition = "" if width else "AND block_number > 0"
+    return f"""
+        WITH grouped AS (
+            SELECT {bucket} AS bucket, chain_id, {METRICS}
+            FROM observations
+            WHERE observed_at_ms >= 0 {condition}
+            GROUP BY bucket, chain_id
+        )
+        SELECT bucket, chain_id,
+            DATE '1970-01-01' + CAST(first_observed_at_ms // 86400000 AS INTEGER) AS observation_date,
+            observed_transactions, included_transactions, unknown_outcome_transactions,
+            ambiguous_delay_transactions, nonnegative_delay_count, mean_delay_ms,
+            delay_quantiles[1] AS delay_p50_ms, delay_quantiles[2] AS delay_p90_ms,
+            first_observed_at_ms, last_observed_at_ms
+        FROM grouped ORDER BY bucket, chain_id
+    """
+
+
+def build_analytics(
+    data_dir: Path,
+    output: Path | None = None,
+    *,
+    replace: bool = False,
+    threads: int = 4,
+    memory_limit: str = "4GB",
+    progress: Callable[[str], None] | None = None,
+) -> dict:
+    """Build a complete store in staging before publishing it."""
+    def report(message: str):
+        if progress is not None:
+            progress(message)
+
+    paths = sorted((data_dir / "normalized").glob("*.parquet"))
+    if not paths:
+        raise FileNotFoundError(f"no normalized Parquet partitions found under {data_dir / 'normalized'}")
+    for path in paths:
+        try:
+            columns = set(pq.read_schema(path).names)
+        except (ValueError, OSError) as error:
+            raise ValueError(f"{path}: invalid Parquet file: {error}") from error
+        if missing := REQUIRED_COLUMNS - columns:
+            raise ValueError(f"{path}: missing required columns: {', '.join(sorted(missing))}")
+    if threads < 1:
+        raise ValueError("threads must be positive")
+    target = (output or data_dir / "analytics").resolve()
+    source_dir = (data_dir / "normalized").resolve()
+    if target == source_dir or target in source_dir.parents or source_dir in target.parents:
+        raise ValueError("analytics output must be separate from normalized input")
+    if target.exists():
+        if not replace:
+            raise FileExistsError(f"{target} already exists; use --replace to rebuild")
+        manifest = target / "manifest.json"
+        if not manifest.is_file() or not (target / "analytics.duckdb").is_file():
+            raise ValueError("refusing to replace a directory without an analytics manifest and database")
+        if json.loads(manifest.read_text()).get("format_version") != FORMAT_VERSION:
+            raise ValueError("refusing to replace an unrecognized analytics store")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    with TemporaryDirectory(prefix=".analytics-", dir=target.parent) as temp:
+        root = Path(temp)
+        staging = root / "build"
+        scratch = staging / ".scratch"
+        scratch.mkdir(parents=True)
+        config = {"threads": str(threads), "memory_limit": memory_limit, "temp_directory": str(scratch),
+                  "preserve_insertion_order": "false"}
+        connection = duckdb.connect(str(staging / "analytics.duckdb"), config=config)
+        try:
+            files = ", ".join(_literal(str(path.resolve())) for path in paths)
+            connection.execute(f"""
+                CREATE TEMP VIEW observations AS
+                SELECT CAST(chain_id AS VARCHAR) AS chain_id,
+                       CAST(observed_at_ms AS BIGINT) AS observed_at_ms,
+                       CAST(block_number AS BIGINT) AS block_number,
+                       CAST(inclusion_delay_ms AS BIGINT) AS inclusion_delay_ms,
+                       CASE WHEN block_number > 0 AND inclusion_delay_ms >= 0
+                            THEN inclusion_delay_ms END AS valid_delay
+                FROM read_parquet([{files}], union_by_name = true)
+            """)
+            report("Counting input observations")
+            total, valid = connection.execute("""
+                SELECT count(*), count(*) FILTER (WHERE observed_at_ms >= 0) FROM observations
+            """).fetchone()
+            # Repartition the projected observations by their actual UTC date.
+            # Source filenames need not agree with their timestamps.
+            report("Partitioning input by UTC date")
+            daily_input = scratch / "daily-input"
+            connection.execute(f"""
+                COPY (
+                    SELECT *, DATE '1970-01-01' + CAST(observed_at_ms // 86400000 AS INTEGER) AS observation_date
+                    FROM observations WHERE observed_at_ms >= 0
+                ) TO {_literal(str(daily_input))}
+                (FORMAT PARQUET, PARTITION_BY (observation_date), COMPRESSION ZSTD)
+            """)
+            for resolution in RESOLUTIONS:
+                connection.execute(f"CREATE TABLE summary_{resolution} AS {_summary_sql(resolution)} LIMIT 0")
+
+            partitions = sorted(daily_input.glob("observation_date=*"))
+            for index, partition in enumerate(partitions, 1):
+                if index == 1 or index % 30 == 0 or index == len(partitions):
+                    report(f"Building time summaries for date {index}/{len(partitions)}")
+                files = _literal(str(partition / "*.parquet"))
+                connection.execute(f"""
+                    CREATE OR REPLACE TEMP VIEW observations AS
+                    SELECT * FROM read_parquet({files}, hive_partitioning = false)
+                """)
+                date = partition.name.split("=", 1)[1]
+                for resolution in ("second", "minute", "hour", "day"):
+                    connection.execute(f"CREATE OR REPLACE TEMP TABLE batch AS {_summary_sql(resolution)}")
+                    connection.execute(f"INSERT INTO summary_{resolution} SELECT * FROM batch")
+                    destination = staging / "parquet" / f"resolution={resolution}" / f"observation_date={date}"
+                    destination.mkdir(parents=True, exist_ok=True)
+                    connection.execute(f"""
+                        COPY batch TO {_literal(str(destination / "data.parquet"))}
+                        (FORMAT PARQUET, COMPRESSION ZSTD)
+                    """)
+                    connection.execute("DROP TABLE batch")
+
+            # A block can occur on more than one observation date. Hash partitioning
+            # keeps all rows for a chain/block together for exact quantiles.
+            report("Partitioning observations for block summaries")
+            daily_files = _literal(str(daily_input / "*" / "*.parquet"))
+            block_input = scratch / "block-input"
+            if valid:
+                connection.execute(f"""
+                    COPY (
+                        SELECT *, hash(chain_id, block_number) % 64 AS shard
+                        FROM read_parquet({daily_files}, hive_partitioning = false)
+                        WHERE block_number > 0
+                    ) TO {_literal(str(block_input))}
+                    (FORMAT PARQUET, PARTITION_BY (shard), COMPRESSION ZSTD)
+                """)
+            for shard in sorted(block_input.glob("shard=*")):
+                files = _literal(str(shard / "*.parquet"))
+                connection.execute(f"""
+                    CREATE OR REPLACE TEMP VIEW observations AS
+                    SELECT * FROM read_parquet({files}, hive_partitioning = false)
+                """)
+                connection.execute(f"INSERT INTO summary_block {_summary_sql('block')}")
+
+            report("Indexing summaries and exporting block partitions")
+            counts = {}
+            for resolution in RESOLUTIONS:
+                connection.execute(f"CREATE INDEX idx_{resolution}_bucket ON summary_{resolution}(bucket)")
+                counts[resolution] = connection.execute(f"SELECT count(*) FROM summary_{resolution}").fetchone()[0]
+            if counts["block"]:
+                destination = staging / "parquet" / "resolution=block"
+                connection.execute(f"""
+                    COPY (SELECT * FROM summary_block ORDER BY observation_date, bucket, chain_id)
+                    TO {_literal(str(destination))}
+                    (FORMAT PARQUET, PARTITION_BY (observation_date), COMPRESSION ZSTD)
+                """)
+            connection.execute("CHECKPOINT")
+        finally:
+            connection.close()
+        shutil.rmtree(scratch, ignore_errors=True)
+        manifest = {
+            "format_version": FORMAT_VERSION, "duckdb_version": duckdb.__version__,
+            "source_partitions": [{"name": path.name, "bytes": path.stat().st_size} for path in paths],
+            "input_rows": total, "valid_observation_rows": valid, "summary_rows": counts,
+            "threads": threads, "memory_limit": memory_limit,
+            "build_seconds": round(time.monotonic() - started, 3),
+            "time_basis": "observer timestamp in UTC milliseconds",
+            "block_basis": "positive reported block number grouped by chain across observation dates",
+        }
+        (staging / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        report("Publishing analytics store")
+        previous = root / "previous"
+        if target.exists():
+            os.replace(target, previous)
+        try:
+            os.replace(staging, target)
+        except BaseException:
+            if previous.exists():
+                os.replace(previous, target)
+            raise
+    return {"path": str(target), **manifest}
+
+
+class AnalyticsStore:
+    """A read-only connection. Use a separate instance per concurrent worker."""
+
+    def __init__(self, directory: Path):
+        database = directory / "analytics.duckdb"
+        if not database.is_file():
+            raise FileNotFoundError(f"analytics database not found: {database}")
+        self.connection = duckdb.connect(str(database), read_only=True)
+
+    def close(self):
+        self.connection.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def query(self, resolution: str, start: int, end: int, *, chain_id: str | None = None, limit: int = 1000) -> dict:
+        """Read bucket starts in [start, end), in UTC milliseconds or block numbers."""
+        if resolution not in RESOLUTIONS:
+            raise ValueError("unknown resolution")
+        width = RESOLUTIONS[resolution] or 1
+        if start < 0 or end <= start or end > 2**63 - 1 or end - start > width * MAX_QUERY_ROWS:
+            raise ValueError(f"range must be positive and at most {width * MAX_QUERY_ROWS} units")
+        if not 1 <= limit <= MAX_QUERY_ROWS:
+            raise ValueError(f"limit must be between 1 and {MAX_QUERY_ROWS}")
+        predicate = " AND chain_id = ?" if chain_id is not None else ""
+        args = [start, end] + ([chain_id] if chain_id is not None else []) + [limit + 1]
+        cursor = self.connection.execute(f"""
+            SELECT * FROM summary_{resolution}
+            WHERE bucket >= ? AND bucket < ? {predicate}
+            ORDER BY bucket, chain_id NULLS LAST LIMIT ?
+        """, args)
+        columns = [column[0] for column in cursor.description]
+        rows = cursor.fetchall()
+        return {"resolution": resolution, "truncated": len(rows) > limit,
+                "rows": [dict(zip(columns, row, strict=True)) for row in rows[:limit]]}
+
+
+def benchmark_analytics(directory: Path, resolution: str, start: int, end: int,
+                        *, chain_id: str | None = None, iterations: int = 20, limit: int = 1000) -> dict:
+    if not 1 <= iterations <= 1000:
+        raise ValueError("iterations must be between 1 and 1000")
+    with AnalyticsStore(directory) as store:
+        result = store.query(resolution, start, end, chain_id=chain_id, limit=limit)
+        query_threads, query_memory = store.connection.execute(
+            "SELECT current_setting('threads'), current_setting('memory_limit')"
+        ).fetchone()
+        elapsed = []
+        for _ in range(iterations):
+            start_time = time.perf_counter()
+            store.query(resolution, start, end, chain_id=chain_id, limit=limit)
+            elapsed.append((time.perf_counter() - start_time) * 1000)
+    elapsed.sort()
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else {}
+    try:
+        host_memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, OSError, ValueError):
+        host_memory = None
+    return {"resolution": resolution, "iterations": iterations, "warm": True,
+            "start": start, "end": end, "chain_id": chain_id, "limit": limit,
+            "input_rows": manifest.get("input_rows"), "query_threads": query_threads,
+            "query_memory_limit": query_memory, "concurrent_queries": 1,
+            "host_memory_bytes": host_memory,
+            "rows": len(result["rows"]), "truncated": result["truncated"],
+            "p50_ms": round(elapsed[(iterations - 1) // 2], 3),
+            "p95_ms": round(elapsed[(95 * iterations + 99) // 100 - 1], 3),
+            "max_ms": round(elapsed[-1], 3), "platform": platform.platform(),
+            "machine": platform.machine(), "logical_cpus": os.cpu_count(),
+            "database_bytes": (directory / "analytics.duckdb").stat().st_size}

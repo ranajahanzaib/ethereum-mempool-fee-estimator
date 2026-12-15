@@ -1,0 +1,117 @@
+import json
+from pathlib import Path
+
+import duckdb
+import polars as pl
+import pytest
+
+from blocksignal.analytics import AnalyticsStore, benchmark_analytics, build_analytics
+
+
+def write_partition(root: Path, name: str, rows: list[dict]):
+    normalized = root / "normalized"
+    normalized.mkdir(exist_ok=True)
+    pl.DataFrame(rows).write_parquet(normalized / name)
+
+
+def row(time, block, delay, chain="1"):
+    return {"chain_id": chain, "observed_at_ms": time, "block_number": block, "inclusion_delay_ms": delay}
+
+
+def test_indexed_summaries_and_partitioned_exports(tmp_path):
+    write_partition(tmp_path, "a.parquet", [
+        row(1000, 10, 100), row(1500, 10, 300), row(1999, 0, 0),
+        row(2000, 11, -1), row(2000, 10, 50, "2"), row(None, 12, 5),
+    ])
+    write_partition(tmp_path, "b.parquet", [row(86_400_000, 10, 500), row(86_400_001, None, None)])
+    result = build_analytics(tmp_path)
+    assert result["input_rows"] == 8
+    assert result["valid_observation_rows"] == 7
+    assert result["summary_rows"] == {"second": 4, "minute": 3, "hour": 3, "day": 3, "block": 3}
+    directory = tmp_path / "analytics"
+    assert (directory / "parquet" / "resolution=second" / "observation_date=1970-01-01").is_dir()
+    assert json.loads((directory / "manifest.json").read_text())["format_version"] == 1
+    with duckdb.connect(str(directory / "analytics.duckdb"), read_only=True) as connection:
+        assert connection.execute("SELECT count(*) FROM duckdb_indexes()").fetchone()[0] == 5
+        assert connection.execute(
+            "SELECT sum(observed_transactions) FROM read_parquet(?, hive_partitioning=true)",
+            [str(directory / "parquet" / "resolution=second" / "**" / "*.parquet")],
+        ).fetchone()[0] == 7
+    with AnalyticsStore(directory) as store:
+        first = store.query("second", 1000, 2000, chain_id="1")["rows"][0]
+        assert first["observed_transactions"] == 3
+        assert first["included_transactions"] == 2
+        assert first["unknown_outcome_transactions"] == 1
+        assert first["delay_p50_ms"] == 200
+        assert first["delay_p90_ms"] == 280
+        second = store.query("second", 2000, 3000, chain_id="1")["rows"][0]
+        assert second["ambiguous_delay_transactions"] == 1
+        assert second["delay_p50_ms"] is None
+        block = store.query("block", 10, 11, chain_id="1")["rows"][0]
+        assert block["observed_transactions"] == 3
+        assert block["delay_p50_ms"] == 300
+        assert store.query("second", 0, 3000, limit=1)["truncated"] is True
+
+
+def test_bounds_and_parameterized_filters(tmp_path):
+    write_partition(tmp_path, "a.parquet", [row(1000, 10, 100)])
+    build_analytics(tmp_path)
+    with AnalyticsStore(tmp_path / "analytics") as store:
+        assert store.query("second", 0, 2000, chain_id="' OR 1=1 --")["rows"] == []
+        for args in [("bad", 0, 1), ("second", -1, 1), ("second", 10, 10), ("second", 0, 10_000_001)]:
+            with pytest.raises(ValueError):
+                store.query(*args)
+        with pytest.raises(ValueError, match="limit"):
+            store.query("second", 0, 2000, limit=0)
+    benchmark = benchmark_analytics(tmp_path / "analytics", "second", 0, 2000, iterations=3)
+    assert benchmark["warm"] is True
+    assert benchmark["rows"] == 1
+    assert benchmark["p95_ms"] >= 0
+
+
+def test_rebuild_is_explicit_and_failed_build_preserves_store(tmp_path):
+    write_partition(tmp_path, "a.parquet", [row(1000, 10, 100)])
+    build_analytics(tmp_path)
+    with pytest.raises(FileExistsError):
+        build_analytics(tmp_path)
+    write_partition(tmp_path, "b.parquet", [{"wrong": 1}])
+    with pytest.raises(ValueError, match="missing required columns"):
+        build_analytics(tmp_path, replace=True)
+    (tmp_path / "normalized" / "b.parquet").unlink()
+    # An unreadable partition must leave the existing store intact.
+    (tmp_path / "normalized" / "bad.parquet").write_bytes(b"invalid parquet")
+    with pytest.raises(ValueError, match="invalid Parquet"):
+        build_analytics(tmp_path, replace=True)
+    with AnalyticsStore(tmp_path / "analytics") as store:
+        assert store.query("second", 0, 2000)["rows"][0]["observed_transactions"] == 1
+    (tmp_path / "normalized" / "bad.parquet").unlink()
+    result = build_analytics(tmp_path, replace=True)
+    assert result["input_rows"] == 1
+    with pytest.raises(ValueError, match="separate"):
+        build_analytics(tmp_path, tmp_path / "normalized" / "output", replace=True)
+
+
+def test_refuses_to_replace_unrelated_directory(tmp_path):
+    write_partition(tmp_path, "a.parquet", [row(1000, 10, 100)])
+    target = tmp_path / "other"
+    target.mkdir()
+    (target / "keep.txt").write_text("keep")
+    with pytest.raises(ValueError, match="refusing"):
+        build_analytics(tmp_path, target, replace=True)
+    assert (target / "keep.txt").read_text() == "keep"
+
+
+def test_empty_valid_observations_and_unknown_blocks(tmp_path):
+    write_partition(tmp_path, "a.parquet", [row(None, 10, 1), row(-1, 0, 0)])
+    result = build_analytics(tmp_path)
+    assert result["valid_observation_rows"] == 0
+    assert not any(result["summary_rows"].values())
+    with AnalyticsStore(tmp_path / "analytics") as store:
+        assert store.query("block", 0, 10)["rows"] == []
+    write_partition(tmp_path, "a.parquet", [row(1000, 0, 0)])
+    result = build_analytics(tmp_path, replace=True)
+    assert result["summary_rows"]["block"] == 0
+    with AnalyticsStore(tmp_path / "analytics") as store:
+        summary = store.query("second", 0, 2000)["rows"][0]
+        assert summary["unknown_outcome_transactions"] == 1
+        assert summary["delay_p50_ms"] is None
