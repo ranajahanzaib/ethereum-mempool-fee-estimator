@@ -20,12 +20,15 @@ def test_normalization_preserves_negative_slot_delay_as_ambiguous(tmp_path: Path
     archive = raw / "2026-01-01.csv.zip"
     csv = "timestamp_ms,hash,chain_id,from,to,value,nonce,gas,gas_price,gas_tip_cap,gas_fee_cap,data_size,data_4bytes,sources,included_at_block_height,included_block_timestamp_ms,inclusion_delay_ms,tx_type\n"
     csv += "1767225600000,0xabc,1,0xaaa,0xbbb,0,1,21000,10,2,20,0,0x00000000,[],100,1767225599999,-1,2\n"
+    csv += "1767225600000,0xabc,1,0xaaa,0xbbb,0,1,21000,10,2,20,0,0x00000000,[],100,1767225599999,-1,2\n"
     with ZipFile(archive, "w", compression=ZIP_DEFLATED) as zipped:
         zipped.writestr("2026-01-01.csv", csv)
 
     result = normalize(archive, root / "normalized" / "2026-01-01.parquet")
     row = pl.read_parquet(root / "normalized" / "2026-01-01.parquet").row(0, named=True)
     assert result["rows"] == 1
+    assert result["source_rows"] == 2
+    assert result["duplicate_rows_removed"] == 1
     assert row["inclusion_delay_ms"] == -1
     assert row["source_inclusion_delay_ms"] == "-1"
     assert row["duration_lower_bound_ms"] == 0

@@ -58,7 +58,9 @@ def normalize(archive: Path, output: Path, base_fee_snapshots: pl.DataFrame | No
         pl.when(pl.col("block_number").is_not_null()).then(pl.lit("included"))
         .otherwise(pl.lit("unknown_outcome")).alias("outcome"),
         pl.lit("flashbots_mempool_dumpster").alias("outcome_provenance"),
-    ).unique(subset=["tx_hash"], keep="first")
+    )
+    source_rows = frame.height
+    frame = frame.unique(subset=["tx_hash"], keep="first")
     if base_fee_snapshots is not None:
         frame = attach_known_base_fees(frame, base_fee_snapshots)
     frame = add_submission_features(frame)
@@ -66,6 +68,7 @@ def normalize(archive: Path, output: Path, base_fee_snapshots: pl.DataFrame | No
     schema_json = json.dumps([(name, str(dtype)) for name, dtype in frame.schema.items()], separators=(",", ":"))
     result = {"path": str(output), "rows": frame.height, "columns": frame.columns,
             "schema_fingerprint": hashlib.sha256(schema_json.encode()).hexdigest(),
+            "source_rows": source_rows, "duplicate_rows_removed": source_rows - frame.height,
             "negative_delay_rows": frame.filter(pl.col("timing_quality") == "same_slot_ambiguous").height,
             "unknown_outcome_rows": frame.filter(pl.col("outcome") == "unknown_outcome").height,
             "included_rows": frame.filter(pl.col("outcome") == "included").height}
@@ -82,7 +85,9 @@ def normalize(archive: Path, output: Path, base_fee_snapshots: pl.DataFrame | No
         manifest["records"].append(current)
     current.update({"row_count": result["rows"], "schema_fingerprint": result["schema_fingerprint"],
                     "validation_status": "valid", "processing_status": "normalized",
-                    "normalized_path": str(output), "same_slot_ambiguous_rows": result["negative_delay_rows"],
+                    "normalized_path": str(output), "source_rows": result["source_rows"],
+                    "duplicate_rows_removed": result["duplicate_rows_removed"],
+                    "same_slot_ambiguous_rows": result["negative_delay_rows"],
                     "unknown_outcome_rows": result["unknown_outcome_rows"],
                     "included_rows": result["included_rows"]})
     manifest["records"].sort(key=lambda item: item["date"])

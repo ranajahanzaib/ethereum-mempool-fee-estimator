@@ -14,6 +14,7 @@ from duckdb import Error as DuckDBError
 import polars as pl
 
 from .analytics import RESOLUTIONS, AnalyticsStore, benchmark_analytics, build_analytics
+from .coverage_quality import build_coverage_quality
 from .features import FEATURE_REGISTRY
 from .families import build_replacement_families
 from .ingest import acquire
@@ -38,6 +39,8 @@ def main():
     normalize_all = commands.add_parser("normalize-all", help="normalize all downloaded daily metadata archives")
     normalize_all.add_argument("--data-dir", type=Path, default=Path("datasets"))
     normalize_all.add_argument("--base-fee-snapshots", type=Path)
+    quality = commands.add_parser("build-coverage-quality", help="summarize normalized partitions for the coverage page")
+    quality.add_argument("--data-dir", type=Path, default=Path("datasets"))
     commands.add_parser("feature-registry", help="print submission feature definitions as JSON")
     aggregate = commands.add_parser("aggregate-timing", help="compute daily descriptive inclusion-delay aggregates")
     aggregate.add_argument("--data-dir", type=Path, default=Path("datasets"))
@@ -85,6 +88,11 @@ def main():
         for archive in archives:
             output = args.data_dir / "normalized" / (archive.name.removesuffix(".csv.zip") + ".parquet")
             print(json.dumps(normalize(archive, output, snapshots), indent=2))
+    elif args.command == "build-coverage-quality":
+        try:
+            print(json.dumps(build_coverage_quality(args.data_dir), indent=2))
+        except (FileNotFoundError, ValueError) as error:
+            parser.error(str(error))
     elif args.command == "feature-registry":
         print(json.dumps(FEATURE_REGISTRY, indent=2))
     elif args.command == "aggregate-timing":

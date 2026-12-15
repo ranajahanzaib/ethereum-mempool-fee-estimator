@@ -20,6 +20,7 @@ export default defineConfig({
     reuseExistingServer: false,
     timeout: 180_000,
     env: {
+      BLOCKSIGNAL_DATA_DIR: resolve(__dirname, "../../tests/fixtures/transparency"),
       BLOCKSIGNAL_COVERAGE_FILE: resolve(fixtures, "coverage.json"),
       BLOCKSIGNAL_TIMING_FILE: resolve(fixtures, "timing.json"),
       NEXT_PUBLIC_API_URL: "http://localhost:8080",

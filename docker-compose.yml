@@ -23,6 +23,7 @@ services:
       args:
         NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
     environment:
+      BLOCKSIGNAL_DATA_DIR: /data
       BLOCKSIGNAL_COVERAGE_FILE: /data/manifests/coverage.json
       BLOCKSIGNAL_TIMING_FILE: /data/aggregates/daily-inclusion-timing.json
     volumes:

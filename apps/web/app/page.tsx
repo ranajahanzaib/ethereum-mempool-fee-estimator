@@ -6,18 +6,32 @@ import { coverageSchema, formatWeiAsGwei, timingSchema } from "@blocksignal/cont
 import { Button, DetailsDialog } from "@blocksignal/ui";
 import { timingAxisSeconds, timingPath } from "@blocksignal/visualization";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { WorkspaceRail } from "./workspace-rail";
+import { usePreferences } from "./preferences-provider";
+import { unitToWei, weiToUnit } from "../lib/preferences";
 import { TimingTable } from "./timing-table";
 
 const api = createApiClient(resolveApiUrl(process.env.NEXT_PUBLIC_API_URL));
 
 export default function Home() {
+  const { preferences, ready } = usePreferences();
+  const [horizon, setHorizon] = useState(preferences.horizon);
   const [mode, setMode] = useState<"dynamic" | "legacy">("dynamic");
   const [base, setBase] = useState("");
   const [feeCap, setFeeCap] = useState("");
   const [tip, setTip] = useState("");
   const [gasPrice, setGasPrice] = useState("");
   const [result, setResult] = useState("");
+  useEffect(() => {
+    if (!ready) return;
+    setMode(preferences.transactionType);
+    setHorizon(preferences.horizon);
+    setBase(weiToUnit(preferences.baseFeeWei, preferences.feeUnit));
+    setFeeCap(weiToUnit(preferences.maxFeeWei, preferences.feeUnit));
+    setTip(weiToUnit(preferences.priorityFeeWei, preferences.feeUnit));
+    setGasPrice(weiToUnit(preferences.gasPriceWei, preferences.feeUnit));
+  }, [ready, preferences]);
   const coverageQuery = useQuery({
     queryKey: ["coverage"],
     queryFn: () => requestJson("/api/coverage", coverageSchema),
@@ -48,8 +62,8 @@ export default function Home() {
     try {
       const data = await feeMutation.mutateAsync(
         mode === "legacy"
-          ? { tx_type: mode, base_fee_wei: base, gas_price_wei: gasPrice }
-          : { tx_type: mode, base_fee_wei: base, max_fee_wei: feeCap, max_priority_fee_wei: tip },
+          ? { tx_type: mode, base_fee_wei: unitToWei(base, preferences.feeUnit), gas_price_wei: unitToWei(gasPrice, preferences.feeUnit) }
+          : { tx_type: mode, base_fee_wei: unitToWei(base, preferences.feeUnit), max_fee_wei: unitToWei(feeCap, preferences.feeUnit), max_priority_fee_wei: unitToWei(tip, preferences.feeUnit) },
       );
       const priority = data.effective_priority_fee_wei == null
         ? "Not eligible at this base fee"
@@ -62,39 +76,7 @@ export default function Home() {
 
   return (
     <main className="shell">
-      <aside className="rail">
-        <a className="brand" href="#overview">
-          <span className="brand-mark">B</span>
-          <span>
-            BLOCK<span className="muted">SIGNAL</span>
-            <small>ETHEREUM INTELLIGENCE</small>
-          </span>
-        </a>
-        <div className="rail-label">WORKSPACE</div>
-        <nav>
-          {[
-            ["◈", "Overview", "overview"],
-            ["⌁", "Inclusion predictor", "predictor"],
-            ["⇄", "Fee simulator", "fees"],
-            ["▥", "Mempool observatory", "observatory"],
-            ["◷", "Historical replay", "replay"],
-            ["⌕", "Transaction explorer", "transactions"],
-            ["⌘", "Model laboratory", "models"],
-          ].map(([icon, label, id], i) => (
-            <a key={id} className={i === 0 ? "active" : ""} href={`#${id}`}>
-              <span>{icon}</span>
-              {label}
-            </a>
-          ))}
-        </nav>
-        <div className="rail-bottom">
-          <div className="pulse" />
-          <div>
-            <b>Historical mode</b>
-            <small>Live RPC not configured</small>
-          </div>
-        </div>
-      </aside>
+      <WorkspaceRail />
       <section className="content" id="overview">
         <header className="topbar">
           <div className="crumb">
@@ -174,18 +156,17 @@ export default function Home() {
                 The prediction service reports unavailable until a model with
                 adequate censoring follow-up is registered.
               </p>
-              <div className="horizons">
-                <span>12 SEC</span>
-                <span>30 SEC</span>
-                <span>60 SEC</span>
-                <span>120 SEC</span>
+              <div className="horizons" aria-label="Prediction horizon">
+                {([12, 30, 60, 120] as const).map((seconds) => (
+                  <button key={seconds} aria-pressed={horizon === seconds} onClick={() => setHorizon(seconds)}>{seconds} SEC</button>
+                ))}
               </div>
             </div>
             <div className="form-panel">
               <div className="form-head">
                 <div>
                   <b>Fee parameters</b>
-                  <small>Exact wei inputs · no floating point</small>
+                  <small>Exact {preferences.feeUnit} inputs · no floating point</small>
                 </div>
                 <div className="segmented">
                   <button
@@ -203,43 +184,43 @@ export default function Home() {
                 </div>
               </div>
               <label>
-                Base fee scenario <span>WEI</span>
+                Base fee scenario <span>{preferences.feeUnit.toUpperCase()}</span>
                 <input
                   value={base}
                   onChange={(e) => setBase(e.target.value)}
                   inputMode="numeric"
-                  placeholder="Enter base fee in wei"
+                  placeholder={`Enter base fee in ${preferences.feeUnit}`}
                 />
               </label>
               {mode === "dynamic" ? (
                 <div className="field-row">
                   <label>
-                    Max fee <span>WEI</span>
+                    Max fee <span>{preferences.feeUnit.toUpperCase()}</span>
                     <input
                       value={feeCap}
                       onChange={(e) => setFeeCap(e.target.value)}
                       inputMode="numeric"
-                      placeholder="Fee cap in wei"
+                      placeholder={`Fee cap in ${preferences.feeUnit}`}
                     />
                   </label>
                   <label>
-                    Priority fee <span>WEI</span>
+                    Priority fee <span>{preferences.feeUnit.toUpperCase()}</span>
                     <input
                       value={tip}
                       onChange={(e) => setTip(e.target.value)}
                       inputMode="numeric"
-                      placeholder="Tip cap in wei"
+                      placeholder={`Tip cap in ${preferences.feeUnit}`}
                     />
                   </label>
                 </div>
               ) : (
                 <label>
-                  Gas price <span>WEI</span>
+                  Gas price <span>{preferences.feeUnit.toUpperCase()}</span>
                   <input
                     value={gasPrice}
                     onChange={(e) => setGasPrice(e.target.value)}
                     inputMode="numeric"
-                    placeholder="Gas price in wei"
+                    placeholder={`Gas price in ${preferences.feeUnit}`}
                   />
                 </label>
               )}
@@ -388,6 +369,7 @@ export default function Home() {
                 </span>
                 {timing?.daily?.length ? (
                   <DetailsDialog
+                    reducedMotion={preferences.reducedMotion}
                     title="Daily timing data"
                     description="Observed nonnegative inclusion delays by UTC date."
                     trigger={<Button variant="outline" size="sm">VIEW DATA</Button>}
@@ -395,7 +377,7 @@ export default function Home() {
                     <TimingTable rows={timing.daily} />
                   </DetailsDialog>
                 ) : null}
-                <a className="timing-export" href="/api/analytics?format=csv">
+                <a className="timing-export" href={`/api/analytics?format=csv&delimiter=${encodeURIComponent(preferences.csvDelimiter)}&header=${preferences.csvHeader ? "1" : "0"}`}>
                   EXPORT CSV ↗
                 </a>
               </div>
