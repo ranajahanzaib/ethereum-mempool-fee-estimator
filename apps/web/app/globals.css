@@ -386,9 +386,14 @@ h3 em {
   border-right: 1px solid var(--line);
   position: relative;
   overflow: hidden;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
 }
 .predict-intro:after {
   content: "";
+  z-index: -1;
+  pointer-events: none;
   position: absolute;
   right: -45px;
   bottom: -120px;
@@ -417,9 +422,10 @@ h3 em {
   max-width: 310px;
 }
 .horizons {
-  position: absolute;
-  bottom: 25px;
+  margin-top: auto;
+  padding-top: 16px;
   display: flex;
+  flex-wrap: wrap;
   gap: 7px;
 }
 .horizons span {
@@ -454,6 +460,7 @@ h3 em {
   padding: 2px;
 }
 .segmented button {
+  white-space: nowrap;
   color: #778493;
   background: none;
   border: 0;
@@ -812,6 +819,10 @@ footer i {
   }
   .form-panel {
     padding: 19px 16px;
+  }
+  .form-head {
+    flex-wrap: wrap;
+    gap: 10px;
   }
   .observatory-grid,
   .bottom-grid {

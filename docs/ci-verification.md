@@ -4,6 +4,12 @@ The CI workflow runs Python, Rust and web checks on pull requests and pushes
 to main. Separate jobs cover browser behavior, fee parity, container builds
 and dependency security.
 
+## Unit and component tests
+
+Run `pnpm --dir apps/web test:unit` for Vitest tests of fee formatting,
+preferences, filtering, coverage, fee forms and timing tables. These tests
+use a simulated DOM and do not require a running API.
+
 ## Browser tests
 
 Install dependencies with `pnpm install --frozen-lockfile`, then run
@@ -11,7 +17,11 @@ Install dependencies with `pnpm install --frozen-lockfile`, then run
 `pnpm --dir apps/web test:e2e`. The tests build the web app, start a
 production server on port 3100, and use synthetic coverage and timing
 fixtures with mocked fee and health responses. Failed runs retain browser
-traces in the CI artifact.
+traces in the CI artifact. The responsive test checks for horizontal overflow
+and saves overview, coverage and settings screenshots at 360, 390, 768,
+1024, 1440 and 1920 pixels. CI uploads these screenshots as the
+`responsive-layouts` artifact for visual review. Set `PLAYWRIGHT_PORT` to
+use a different local port.
 
 ## Fee parity
 

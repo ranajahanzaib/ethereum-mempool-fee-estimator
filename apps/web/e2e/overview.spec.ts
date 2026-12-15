@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 
 test.beforeEach(async ({ page }) => {
   await page.route("http://localhost:8080/**", async (route) => {
@@ -71,7 +72,13 @@ test("exports the fixture as CSV", async ({ page, request }) => {
   const csv = await response.text();
   expect(csv).toContain("date,rows,unknown_delay_rows");
   expect(csv).toContain("2024-01-12,112");
-  await expect(page.getByRole("link", { name: /export csv/i })).toHaveAttribute("href", "/api/analytics?format=csv&delimiter=%2C&header=1");
+  const exportLink = page.getByRole("link", { name: /export csv/i });
+  await expect(exportLink).toHaveAttribute("href", "/api/analytics?format=csv&delimiter=%2C&header=1");
+  const downloadPromise = page.waitForEvent("download");
+  await exportLink.click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe("blocksignal-daily-inclusion-timing.csv");
+  expect(await readFile(await download.path(), "utf8")).toBe(csv);
 });
 
 test("shows an API error without losing the form", async ({ page }) => {
