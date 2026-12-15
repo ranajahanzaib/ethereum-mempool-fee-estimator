@@ -1,76 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { createApiClient, requestJson } from "@blocksignal/api-client";
+import { resolveApiUrl } from "@blocksignal/config";
+import { coverageSchema, formatWeiAsGwei, timingSchema } from "@blocksignal/contracts";
+import { Button, DetailsDialog } from "@blocksignal/ui";
+import { timingAxisSeconds, timingPath } from "@blocksignal/visualization";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { TimingTable } from "./timing-table";
 
-const api = process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8080";
-type Coverage = {
-  status?: string;
-  date?: string;
-  rows?: number;
-  available_days?: number;
-  requested_days?: number;
-  missing_days?: number;
-  included_rows?: number;
-  same_slot_ambiguous_rows?: number;
-  model_status?: string;
-  limitation?: string;
-};
-type TimingDay = {
-  date: string;
-  rows: number;
-  unknown_delay_rows: number;
-  timing_ambiguous_rows: number;
-  zero_delay_rows: number;
-  positive_delay_rows: number;
-  nonnegative_p50_ms: number | null;
-  nonnegative_p90_ms: number | null;
-};
-type TimingAnalytics = {
-  status?: string;
-  time_basis?: string;
-  selection?: string;
-  quantile_rule?: string;
-  limitation?: string;
-  totals?: {
-    days: number;
-    rows: number;
-    timing_ambiguous_rows: number;
-    zero_delay_rows: number;
-    positive_delay_rows: number;
-  };
-  daily?: TimingDay[];
-};
-
-function timingPath(
-  days: TimingDay[],
-  key: "nonnegative_p50_ms" | "nonnegative_p90_ms",
-  max: number,
-) {
-  const points: string[] = [];
-  let started = false;
-  days.forEach((day, index) => {
-    const value = day[key];
-    if (value == null || !Number.isFinite(value)) return;
-    const x = 42 + (index / Math.max(days.length - 1, 1)) * 682;
-    const y = 188 - (Math.log1p(value / 1000) / Math.log1p(max / 1000)) * 160;
-    points.push(`${started ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`);
-    started = true;
-  });
-  return points.join(" ");
-}
-
-function timingAxisSeconds(maxMs: number, tick: number) {
-  return Math.round(Math.expm1((Math.log1p(maxMs / 1000) * tick) / 3));
-}
-
-function formatGwei(wei: string) {
-  const value = BigInt(wei);
-  const fraction = (value % 1_000_000_000n)
-    .toString()
-    .padStart(9, "0")
-    .replace(/0+$/, "");
-  return `${value / 1_000_000_000n}${fraction ? `.${fraction}` : ""}`;
-}
+const api = createApiClient(resolveApiUrl(process.env.NEXT_PUBLIC_API_URL));
 
 export default function Home() {
   const [mode, setMode] = useState<"dynamic" | "legacy">("dynamic");
@@ -78,88 +17,46 @@ export default function Home() {
   const [feeCap, setFeeCap] = useState("");
   const [tip, setTip] = useState("");
   const [gasPrice, setGasPrice] = useState("");
-  const [result, setResult] = useState<string>("");
-  const [busy, setBusy] = useState(false);
-  const [health, setHealth] = useState("Checking API");
-  const [coverage, setCoverage] = useState<Coverage | null>(null);
-  const [timing, setTiming] = useState<TimingAnalytics | null>(null);
+  const [result, setResult] = useState("");
+  const coverageQuery = useQuery({
+    queryKey: ["coverage"],
+    queryFn: () => requestJson("/api/coverage", coverageSchema),
+  });
+  const timingQuery = useQuery({
+    queryKey: ["timing"],
+    queryFn: () => requestJson("/api/analytics", timingSchema),
+  });
+  const healthQuery = useQuery({ queryKey: ["health"], queryFn: api.health });
+  const feeMutation = useMutation({ mutationFn: api.calculateFees });
+  const coverage = coverageQuery.data;
+  const timing = timingQuery.data;
+  const busy = feeMutation.isPending;
+  const health = healthQuery.data
+    ? `API ${healthQuery.data.status} · model ${healthQuery.data.model_status}`
+    : healthQuery.isPending ? "Checking API" : "API offline";
   const timingMax = Math.max(
     ...(timing?.daily?.map((day) => day.nonnegative_p90_ms ?? 0) ?? [0]),
     1,
   );
 
-  useEffect(() => {
-    fetch("/api/coverage", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((data: Coverage) => setCoverage(data))
-      .catch(() => setCoverage(null));
-    fetch("/api/analytics", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((data: TimingAnalytics) => setTiming(data))
-      .catch(() => setTiming(null));
-    void checkHealth();
-  }, []);
-
-  async function checkHealth() {
-    try {
-      const response = await fetch(`${api}/health`, { cache: "no-store" });
-      const data = await response.json();
-      setHealth(
-        response.ok
-          ? `API ${data.status} · model ${data.model_status}`
-          : "API unavailable",
-      );
-    } catch {
-      setHealth("API offline");
-    }
+  function checkHealth() {
+    void healthQuery.refetch();
   }
 
   async function calculate() {
-    setBusy(true);
     setResult("");
     try {
-      const response = await fetch(`${api}/v1/fees/calculate`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(
-          mode === "legacy"
-            ? { tx_type: mode, base_fee_wei: base, gas_price_wei: gasPrice }
-            : {
-                tx_type: mode,
-                base_fee_wei: base,
-                max_fee_wei: feeCap,
-                max_priority_fee_wei: tip,
-              },
-        ),
-      });
-      const raw = await response.text();
-      let data: {
-        error?: string;
-        eligible?: boolean;
-        effective_priority_fee_wei?: string | null;
-      } | null = null;
-      try {
-        data = raw ? JSON.parse(raw) : null;
-      } catch {
-        data = null;
-      }
-      if (!response.ok) {
-        throw new Error(data?.error ?? (raw.trim() || "Fee request failed"));
-      }
-      if (!data) {
-        throw new Error("Invalid fee response");
-      }
-      const priority =
-        data.effective_priority_fee_wei == null
-          ? "Not eligible at this base fee"
-          : `${formatGwei(data.effective_priority_fee_wei)} gwei effective priority fee`;
-      setResult(
-        `${data.eligible ? "Fee eligible" : "Below base fee cap"} · ${priority}`,
+      const data = await feeMutation.mutateAsync(
+        mode === "legacy"
+          ? { tx_type: mode, base_fee_wei: base, gas_price_wei: gasPrice }
+          : { tx_type: mode, base_fee_wei: base, max_fee_wei: feeCap, max_priority_fee_wei: tip },
       );
+      const priority = data.effective_priority_fee_wei == null
+        ? "Not eligible at this base fee"
+        : `${formatWeiAsGwei(data.effective_priority_fee_wei)} gwei effective priority fee`;
+      setResult(`${data.eligible ? "Fee eligible" : "Below base fee cap"} · ${priority}`);
     } catch (error) {
       setResult(error instanceof Error ? error.message : "API unavailable");
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -346,14 +243,15 @@ export default function Home() {
                   />
                 </label>
               )}
-              <button
+              <Button
                 className="primary-button"
+                variant="ghost"
                 onClick={calculate}
                 disabled={busy}
               >
                 {busy ? "CALCULATING…" : "CHECK FEE ELIGIBILITY"}
                 <span>↗</span>
-              </button>
+              </Button>
               {result && (
                 <div className="result-line" role="status">
                   {result}
@@ -488,6 +386,15 @@ export default function Home() {
                       ).toLocaleString()
                     : "—"}
                 </span>
+                {timing?.daily?.length ? (
+                  <DetailsDialog
+                    title="Daily timing data"
+                    description="Observed nonnegative inclusion delays by UTC date."
+                    trigger={<Button variant="outline" size="sm">VIEW DATA</Button>}
+                  >
+                    <TimingTable rows={timing.daily} />
+                  </DetailsDialog>
+                ) : null}
                 <a className="timing-export" href="/api/analytics?format=csv">
                   EXPORT CSV ↗
                 </a>
