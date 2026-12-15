@@ -1,4 +1,4 @@
-import { WorkspacePage } from "../workspace-rail";
+import { WorkspacePage } from "../workspace-page";
 import { FeeExample } from "./fee-example";
 
 const topics = [

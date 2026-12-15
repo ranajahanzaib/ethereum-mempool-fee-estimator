@@ -1,15 +1,28 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { defaultPreferences, parsePreferences, type Preferences } from "../../lib/preferences";
 import { usePreferences } from "../preferences-provider";
-import { WorkspacePage } from "../workspace-rail";
+import { WorkspacePage } from "../workspace-page";
 
 export default function Settings() {
   const { preferences, ready, update } = usePreferences();
   const [draft, setDraft] = useState<Preferences>(defaultPreferences);
   const [message, setMessage] = useState("");
-  useEffect(() => { if (ready) setDraft(preferences); }, [ready, preferences]);
+  const previousPreferences = useRef<Preferences | null>(null);
+  useEffect(() => {
+    if (!ready) return;
+    const previous = previousPreferences.current;
+    if (previous === null) setDraft(preferences);
+    else setDraft((current) => {
+      const next = { ...current };
+      for (const key of Object.keys(preferences) as (keyof Preferences)[]) {
+        if (current[key] === previous[key]) Object.assign(next, { [key]: preferences[key] });
+      }
+      return next;
+    });
+    previousPreferences.current = preferences;
+  }, [ready, preferences]);
   function change<K extends keyof Preferences>(key: K, value: Preferences[K]) {
     setDraft((current) => ({ ...current, [key]: value }));
     setMessage("");

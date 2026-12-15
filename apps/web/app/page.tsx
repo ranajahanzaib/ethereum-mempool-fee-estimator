@@ -2,36 +2,21 @@
 
 import { createApiClient, requestJson } from "@blocksignal/api-client";
 import { resolveApiUrl } from "@blocksignal/config";
-import { coverageSchema, formatWeiAsGwei, timingSchema } from "@blocksignal/contracts";
+import { coverageSchema, timingSchema } from "@blocksignal/contracts";
 import { Button, DetailsDialog } from "@blocksignal/ui";
 import { timingAxisSeconds, timingPath } from "@blocksignal/visualization";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { WorkspaceRail } from "./workspace-rail";
+import { useQuery } from "@tanstack/react-query";
+import { useWorkspaceWindow } from "./workspace-shell";
+import { FeeWorkspace } from "./fee-workspace";
+import { filterWindow } from "../lib/workspace-navigation";
 import { usePreferences } from "./preferences-provider";
-import { unitToWei, weiToUnit } from "../lib/preferences";
 import { TimingTable } from "./timing-table";
 
 const api = createApiClient(resolveApiUrl(process.env.NEXT_PUBLIC_API_URL));
 
 export default function Home() {
-  const { preferences, ready } = usePreferences();
-  const [horizon, setHorizon] = useState(preferences.horizon);
-  const [mode, setMode] = useState<"dynamic" | "legacy">("dynamic");
-  const [base, setBase] = useState("");
-  const [feeCap, setFeeCap] = useState("");
-  const [tip, setTip] = useState("");
-  const [gasPrice, setGasPrice] = useState("");
-  const [result, setResult] = useState("");
-  useEffect(() => {
-    if (!ready) return;
-    setMode(preferences.transactionType);
-    setHorizon(preferences.horizon);
-    setBase(weiToUnit(preferences.baseFeeWei, preferences.feeUnit));
-    setFeeCap(weiToUnit(preferences.maxFeeWei, preferences.feeUnit));
-    setTip(weiToUnit(preferences.priorityFeeWei, preferences.feeUnit));
-    setGasPrice(weiToUnit(preferences.gasPriceWei, preferences.feeUnit));
-  }, [ready, preferences]);
+  const { preferences } = usePreferences();
+  const { window } = useWorkspaceWindow();
   const coverageQuery = useQuery({
     queryKey: ["coverage"],
     queryFn: () => requestJson("/api/coverage", coverageSchema),
@@ -41,10 +26,19 @@ export default function Home() {
     queryFn: () => requestJson("/api/analytics", timingSchema),
   });
   const healthQuery = useQuery({ queryKey: ["health"], queryFn: api.health });
-  const feeMutation = useMutation({ mutationFn: api.calculateFees });
   const coverage = coverageQuery.data;
-  const timing = timingQuery.data;
-  const busy = feeMutation.isPending;
+  const rawTiming = timingQuery.data;
+  const daily = filterWindow(rawTiming?.daily ?? [], window);
+  const timing = rawTiming ? {
+    ...rawTiming, daily,
+    totals: window === "all" ? rawTiming.totals : {
+      days: daily.length,
+      rows: daily.reduce((n, d) => n + d.rows, 0),
+      timing_ambiguous_rows: daily.reduce((n, d) => n + d.timing_ambiguous_rows, 0),
+      zero_delay_rows: daily.reduce((n, d) => n + d.zero_delay_rows, 0),
+      positive_delay_rows: daily.reduce((n, d) => n + d.positive_delay_rows, 0),
+    },
+  } : undefined;
   const health = healthQuery.data
     ? `API ${healthQuery.data.status} · model ${healthQuery.data.model_status}`
     : healthQuery.isPending ? "Checking API" : "API offline";
@@ -57,45 +51,9 @@ export default function Home() {
     void healthQuery.refetch();
   }
 
-  async function calculate() {
-    setResult("");
-    try {
-      const data = await feeMutation.mutateAsync(
-        mode === "legacy"
-          ? { tx_type: mode, base_fee_wei: unitToWei(base, preferences.feeUnit), gas_price_wei: unitToWei(gasPrice, preferences.feeUnit) }
-          : { tx_type: mode, base_fee_wei: unitToWei(base, preferences.feeUnit), max_fee_wei: unitToWei(feeCap, preferences.feeUnit), max_priority_fee_wei: unitToWei(tip, preferences.feeUnit) },
-      );
-      const priority = data.effective_priority_fee_wei == null
-        ? "Not eligible at this base fee"
-        : `${formatWeiAsGwei(data.effective_priority_fee_wei)} gwei effective priority fee`;
-      setResult(`${data.eligible ? "Fee eligible" : "Below base fee cap"} · ${priority}`);
-    } catch (error) {
-      setResult(error instanceof Error ? error.message : "API unavailable");
-    }
-  }
 
   return (
-    <main className="shell">
-      <WorkspaceRail />
-      <section className="content" id="overview">
-        <header className="topbar">
-          <div className="crumb">
-            NETWORK INTELLIGENCE <span>/</span> OVERVIEW
-          </div>
-          <div className="top-actions">
-            <span className="chain">
-              <i /> ETHEREUM MAINNET
-            </span>
-            <button
-              className="icon-button"
-              aria-label="Refresh API status"
-              onClick={checkHealth}
-            >
-              ↻
-            </button>
-          </div>
-        </header>
-        <div className="page-wrap">
+    <div className="page-wrap" id="overview">
           <div className="eyebrow">
             <span className="eyebrow-line" /> TRANSACTION INTELLIGENCE · MAINNET
           </div>
@@ -134,116 +92,7 @@ export default function Home() {
             <a href="#coverage">DATA COVERAGE ↗</a>
           </div>
 
-          <div className="section-heading" id="predictor">
-            <div>
-              <span className="section-index">01</span>
-              <h2>Inclusion predictor</h2>
-            </div>
-            <span className="section-note">
-              OBSERVER-RELATIVE · MODEL REQUIRED
-            </span>
-          </div>
-          <section className="predict-card" id="fees">
-            <div className="predict-intro">
-              <div className="mini-label">TRANSACTION PROFILE</div>
-              <h3>
-                Model the wait.
-                <br />
-                <em>When the data is ready.</em>
-              </h3>
-              <p>
-                Submit a hypothetical fee profile to evaluate inclusion timing.
-                The prediction service reports unavailable until a model with
-                adequate censoring follow-up is registered.
-              </p>
-              <div className="horizons" aria-label="Prediction horizon">
-                {([12, 30, 60, 120] as const).map((seconds) => (
-                  <button key={seconds} aria-pressed={horizon === seconds} onClick={() => setHorizon(seconds)}>{seconds} SEC</button>
-                ))}
-              </div>
-            </div>
-            <div className="form-panel">
-              <div className="form-head">
-                <div>
-                  <b>Fee parameters</b>
-                  <small>Exact {preferences.feeUnit} inputs · no floating point</small>
-                </div>
-                <div className="segmented">
-                  <button
-                    className={mode === "dynamic" ? "selected" : ""}
-                    onClick={() => setMode("dynamic")}
-                  >
-                    EIP-1559
-                  </button>
-                  <button
-                    className={mode === "legacy" ? "selected" : ""}
-                    onClick={() => setMode("legacy")}
-                  >
-                    Legacy
-                  </button>
-                </div>
-              </div>
-              <label>
-                Base fee scenario <span>{preferences.feeUnit.toUpperCase()}</span>
-                <input
-                  value={base}
-                  onChange={(e) => setBase(e.target.value)}
-                  inputMode="numeric"
-                  placeholder={`Enter base fee in ${preferences.feeUnit}`}
-                />
-              </label>
-              {mode === "dynamic" ? (
-                <div className="field-row">
-                  <label>
-                    Max fee <span>{preferences.feeUnit.toUpperCase()}</span>
-                    <input
-                      value={feeCap}
-                      onChange={(e) => setFeeCap(e.target.value)}
-                      inputMode="numeric"
-                      placeholder={`Fee cap in ${preferences.feeUnit}`}
-                    />
-                  </label>
-                  <label>
-                    Priority fee <span>{preferences.feeUnit.toUpperCase()}</span>
-                    <input
-                      value={tip}
-                      onChange={(e) => setTip(e.target.value)}
-                      inputMode="numeric"
-                      placeholder={`Tip cap in ${preferences.feeUnit}`}
-                    />
-                  </label>
-                </div>
-              ) : (
-                <label>
-                  Gas price <span>{preferences.feeUnit.toUpperCase()}</span>
-                  <input
-                    value={gasPrice}
-                    onChange={(e) => setGasPrice(e.target.value)}
-                    inputMode="numeric"
-                    placeholder={`Gas price in ${preferences.feeUnit}`}
-                  />
-                </label>
-              )}
-              <Button
-                className="primary-button"
-                variant="ghost"
-                onClick={calculate}
-                disabled={busy}
-              >
-                {busy ? "CALCULATING…" : "CHECK FEE ELIGIBILITY"}
-                <span>↗</span>
-              </Button>
-              {result && (
-                <div className="result-line" role="status">
-                  {result}
-                </div>
-              )}
-              <div className="predict-unavailable">
-                Inclusion probability unavailable{" "}
-                <span>NO VALIDATED MODEL</span>
-              </div>
-            </div>
-          </section>
+          <FeeWorkspace />
 
           <div className="section-heading lower" id="observatory">
             <div>
@@ -265,7 +114,7 @@ export default function Home() {
                 </div>
                 <span className="unavailable-tag">
                   {timing?.daily?.length
-                    ? `${timing.daily.length} DAYS`
+                    ? `${timing.daily.length} ${timing.daily.length === 1 ? "DAY" : "DAYS"}`
                     : "AGGREGATES NOT BUILT"}
                 </span>
               </div>
@@ -377,7 +226,7 @@ export default function Home() {
                     <TimingTable rows={timing.daily} />
                   </DetailsDialog>
                 ) : null}
-                <a className="timing-export" href={`/api/analytics?format=csv&delimiter=${encodeURIComponent(preferences.csvDelimiter)}&header=${preferences.csvHeader ? "1" : "0"}`}>
+                <a className="timing-export" href={`/api/analytics?format=csv&delimiter=${encodeURIComponent(preferences.csvDelimiter)}&header=${preferences.csvHeader ? "1" : "0"}${window === "all" ? "" : "&window=" + window}`}>
                   EXPORT CSV ↗
                 </a>
               </div>
@@ -493,8 +342,6 @@ export default function Home() {
             </span>
             <span>OBSERVED DATA ONLY · PREDICTIONS REQUIRE VALIDATION</span>
           </footer>
-        </div>
-      </section>
-    </main>
+    </div>
   );
 }
