@@ -9,6 +9,9 @@ from zipfile import BadZipFile, ZipFile
 
 import hashlib
 
+import polars as pl
+
+from .features import FEATURE_REGISTRY
 from .families import build_replacement_families
 from .ingest import acquire
 from .process import aggregate_inclusion_timing, normalize
@@ -26,10 +29,13 @@ def main():
     normalize_cmd = commands.add_parser("normalize", help="normalize a downloaded daily CSV archive")
     normalize_cmd.add_argument("archive", type=Path)
     normalize_cmd.add_argument("--output", type=Path)
+    normalize_cmd.add_argument("--base-fee-snapshots", type=Path)
     validate = commands.add_parser("validate", help="check archive checksums, ZIP integrity, and source headers")
     validate.add_argument("--data-dir", type=Path, default=Path("datasets"))
     normalize_all = commands.add_parser("normalize-all", help="normalize all downloaded daily metadata archives")
     normalize_all.add_argument("--data-dir", type=Path, default=Path("datasets"))
+    normalize_all.add_argument("--base-fee-snapshots", type=Path)
+    commands.add_parser("feature-registry", help="print submission feature definitions as JSON")
     aggregate = commands.add_parser("aggregate-timing", help="compute daily descriptive inclusion-delay aggregates")
     aggregate.add_argument("--data-dir", type=Path, default=Path("datasets"))
     aggregate.add_argument("--output", type=Path)
@@ -50,14 +56,18 @@ def main():
         print(json.dumps({"requested": [start.isoformat(), end.isoformat()], "results": results}, indent=2))
     elif args.command == "normalize":
         output = args.output or Path("datasets/normalized") / (args.archive.stem.removesuffix(".csv") + ".parquet")
-        print(json.dumps(normalize(args.archive, output), indent=2))
+        snapshots = pl.read_parquet(args.base_fee_snapshots) if args.base_fee_snapshots else None
+        print(json.dumps(normalize(args.archive, output, snapshots), indent=2))
     elif args.command == "normalize-all":
         archives = sorted((args.data_dir / "raw").glob("*.csv.zip"))
         if not archives:
             parser.error(f"no daily CSV archives found under {args.data_dir / 'raw'}")
+        snapshots = pl.read_parquet(args.base_fee_snapshots) if args.base_fee_snapshots else None
         for archive in archives:
             output = args.data_dir / "normalized" / (archive.name.removesuffix(".csv.zip") + ".parquet")
-            print(json.dumps(normalize(archive, output), indent=2))
+            print(json.dumps(normalize(archive, output, snapshots), indent=2))
+    elif args.command == "feature-registry":
+        print(json.dumps(FEATURE_REGISTRY, indent=2))
     elif args.command == "aggregate-timing":
         try:
             print(json.dumps(aggregate_inclusion_timing(args.data_dir, args.output), indent=2))

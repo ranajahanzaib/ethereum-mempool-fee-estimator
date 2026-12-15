@@ -64,3 +64,23 @@ def test_timing_aggregate_excludes_negative_delay_from_quantiles(tmp_path: Path)
     assert document["daily"][0]["nonnegative_p50_ms"] == 1000
     assert document["daily"][0]["nonnegative_p90_ms"] == 2600
     assert document["daily"][1]["nonnegative_p50_ms"] is None
+
+
+def test_normalization_exports_submission_features_with_asof_snapshot(tmp_path):
+    root = tmp_path / "datasets"
+    raw = root / "raw"
+    raw.mkdir(parents=True)
+    archive = raw / "2026-01-01.csv.zip"
+    csv = "timestamp_ms,hash,chain_id,from,to,nonce,gas_fee_cap,gas_tip_cap,data_size,data_4bytes,inclusion_delay_ms,tx_type\n"
+    csv += "100,0xabc,1,0xaaa,0xbbb,1,100,2,4,0x12345678,500,2\n"
+    with ZipFile(archive, "w") as zipped:
+        zipped.writestr("day.csv", csv)
+    snapshots = pl.DataFrame({"chain_id": ["1", "1"], "known_base_fee_wei": ["80", "99"],
+                              "base_fee_available_at_ms": [90, 101]})
+    output = root / "normalized" / "day.parquet"
+    normalize(archive, output, snapshots)
+    result = pl.read_parquet(output).row(0, named=True)
+    assert result["fee_cap_headroom_wei"] == "20"
+    assert result["fee_cap_to_base_fee_ratio"] == 1.25
+    assert result["function_selector"] == "0x12345678"
+    assert result["transaction_type_category"] == "dynamic"
