@@ -15,7 +15,8 @@ export async function GET(request: Request) {
     const data: unknown = JSON.parse(
       await readFile(/* turbopackIgnore: true */ file, "utf8"),
     );
-    if (new URL(request.url).searchParams.get("format") === "csv") {
+    const params = new URL(request.url).searchParams;
+    if (params.get("format") === "csv") {
       const daily = (data as { daily?: unknown }).daily;
       if (!Array.isArray(daily))
         return new Response("No daily timing rows are available.\n", {
@@ -31,15 +32,16 @@ export async function GET(request: Request) {
         "nonnegative_p50_ms",
         "nonnegative_p90_ms",
       ];
+      const delimiter = params.get("delimiter") === ";" ? ";" : ",";
       const cell = (value: unknown) => {
         const text = value == null ? "" : String(value);
-        return /[\r\n,"]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+        return /[\r\n,;"]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
       };
       const csv =
         [
-          fields.join(","),
+          ...(params.get("header") === "0" ? [] : [fields.join(delimiter)]),
           ...daily.map((row: Record<string, unknown>) =>
-            fields.map((field) => cell(row[field])).join(","),
+            fields.map((field) => cell(row[field])).join(delimiter),
           ),
         ].join("\r\n") + "\r\n";
       return new Response(csv, {

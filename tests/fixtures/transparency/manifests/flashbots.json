@@ -1,0 +1,7 @@
+{
+  "source": "Synthetic archive fixture",
+  "records": [
+    {"date":"2024-01-01","status":"downloaded","processing_status":"normalized","validation_status":"valid","file_name":"2024-01-01.csv.zip","source_url":"https://example.org/2024-01-01.csv.zip","row_count":3,"included_rows":2,"unknown_outcome_rows":1,"same_slot_ambiguous_rows":1,"schema_fingerprint":"schema-a","sha256":"abc","downloaded_at":"2024-01-03T12:00:00Z"},
+    {"date":"2024-01-03","status":"downloaded","processing_status":"normalized","validation_status":"valid","file_name":"2024-01-03.csv.zip","row_count":2,"included_rows":1,"unknown_outcome_rows":1,"same_slot_ambiguous_rows":0,"schema_fingerprint":"schema-b"}
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "generated_at": "2024-01-04T00:00:00Z",
+  "partitions": {
+    "2024-01-01.parquet": {"rows":3,"unique_hashes":3,"duplicate_hash_rows":0,"reported_blocks":2,"negative_delays":1,"missing_features":{"sources":1},"transaction_types":{"0":1,"2":2},"source_values":{"observer-a":2,"unknown":1}},
+    "2024-01-03.parquet": {"rows":2,"unique_hashes":2,"duplicate_hash_rows":0,"reported_blocks":1,"negative_delays":0,"missing_features":{"sources":1},"transaction_types":{"2":2},"source_values":{"observer-a":1,"unknown":1}}
+  }
+}

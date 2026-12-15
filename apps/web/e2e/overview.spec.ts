@@ -71,7 +71,7 @@ test("exports the fixture as CSV", async ({ page, request }) => {
   const csv = await response.text();
   expect(csv).toContain("date,rows,unknown_delay_rows");
   expect(csv).toContain("2024-01-12,112");
-  await expect(page.getByRole("link", { name: /export csv/i })).toHaveAttribute("href", "/api/analytics?format=csv");
+  await expect(page.getByRole("link", { name: /export csv/i })).toHaveAttribute("href", "/api/analytics?format=csv&delimiter=%2C&header=1");
 });
 
 test("shows an API error without losing the form", async ({ page }) => {

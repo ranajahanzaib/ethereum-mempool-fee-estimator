@@ -7,7 +7,7 @@
     "start": "next start",
     "typecheck": "next typegen && tsc --noEmit",
     "lint": "biome lint app",
-    "test:stack": "node --experimental-strip-types --test ../../tests/frontend-stack.test.mjs",
+    "test:stack": "node --experimental-strip-types --test ../../tests/frontend-stack.test.mjs ../../tests/transparency.test.mjs",
     "test:e2e": "playwright test"
   },
   "dependencies": {

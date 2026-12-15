@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { Providers } from "./providers";
+import { PreferencesProvider } from "./preferences-provider";
 
 export const metadata: Metadata = {
   title: "BlockSignal — Ethereum Inclusion Intelligence",
@@ -12,7 +13,7 @@ export default function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en">
-      <body><Providers>{children}</Providers></body>
+      <body><PreferencesProvider><Providers>{children}</Providers></PreferencesProvider></body>
     </html>
   );
 }
