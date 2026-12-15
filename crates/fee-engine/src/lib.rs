@@ -1,4 +1,6 @@
-pub use alloy_primitives::{U256, U512};
+pub use alloy_primitives::U512;
+pub use ethereum_core::U256;
+use ethereum_core::{FeeCaps, Wei};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum FeeError {
@@ -19,13 +21,9 @@ pub fn dynamic_effective_priority_fee(
     max_fee: U256,
     max_priority_fee: U256,
 ) -> Result<Option<U256>, FeeError> {
-    if max_priority_fee > max_fee {
-        return Err(FeeError::PriorityFeeExceedsMaxFee);
-    }
-    if max_fee < base_fee {
-        return Ok(None);
-    }
-    Ok(Some(max_priority_fee.min(max_fee - base_fee)))
+    let caps = FeeCaps::new(Wei::new(max_fee), Wei::new(max_priority_fee))
+        .map_err(|_| FeeError::PriorityFeeExceedsMaxFee)?;
+    Ok(caps.effective_tip(Wei::new(base_fee)).map(Wei::as_u256))
 }
 
 /// Effective priority fee for a legacy transaction.

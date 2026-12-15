@@ -1,6 +1,12 @@
 FROM rust:latest AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
+COPY crates/ethereum-core/Cargo.toml crates/ethereum-core/Cargo.toml
+COPY crates/ethereum-core/src crates/ethereum-core/src
+COPY crates/transaction-decoder/Cargo.toml crates/transaction-decoder/Cargo.toml
+COPY crates/transaction-decoder/src crates/transaction-decoder/src
+COPY crates/analytics/Cargo.toml crates/analytics/Cargo.toml
+COPY crates/analytics/src crates/analytics/src
 COPY crates/fee-engine/Cargo.toml crates/fee-engine/Cargo.toml
 COPY crates/fee-engine/src crates/fee-engine/src
 COPY services/api/Cargo.toml services/api/Cargo.toml

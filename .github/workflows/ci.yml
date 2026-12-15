@@ -28,10 +28,15 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --all --check
         working-directory: services/api
-      - run: cargo clippy --locked --workspace -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
         working-directory: services/api
       - run: cargo test --locked --workspace
         working-directory: services/api
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run python scripts/check_analytics_interop.py
   web:
     runs-on: ubuntu-latest
     steps:
