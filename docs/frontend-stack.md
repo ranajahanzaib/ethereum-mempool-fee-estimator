@@ -16,7 +16,7 @@ dialog transition and respects the system reduced-motion preference.
 
 Install from the repository root with `pnpm install --frozen-lockfile`.
 Run `pnpm --dir apps/web dev` for development. Check the stack with
-`pnpm --dir apps/web test:stack`, `lint`, `typecheck` and `build`.
+`pnpm --dir apps/web test:stack`, `test:unit`, `lint`, `typecheck` and `build`.
 
 The shadcn configuration lives in `apps/web/components.json`. Its UI and
 utility aliases resolve to `packages/ui/src` through the app TypeScript

@@ -19,6 +19,14 @@ test("navigates all workspace destinations and retains the time window", async (
   await expect(nav.getByRole("link", { name: "Fee simulator" })).toHaveAttribute("aria-current", "page");
 });
 
+test("supports keyboard access to the main content", async ({ page }) => {
+  await page.goto("/");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "Skip to workspace content" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
+});
+
 test("opens the palette and uses keyboard navigation", async ({ page }) => {
   await page.goto("/");
   await page.keyboard.press("Control+k");

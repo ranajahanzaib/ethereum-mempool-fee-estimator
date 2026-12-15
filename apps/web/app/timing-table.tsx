@@ -27,6 +27,7 @@ export function TimingTable({ rows }: { rows: TimingDay[] }) {
     getCoreRowModel: getCoreRowModel(), getSortedRowModel: getSortedRowModel(),
     getPaginationRowModel: getPaginationRowModel(),
   });
+  if (!rows.length) return <p role="status">No timing rows available.</p>;
   return (
     <div className="space-y-3">
       <div className="overflow-x-auto">
