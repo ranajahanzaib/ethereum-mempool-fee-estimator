@@ -1,7 +1,11 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["dom", "dom.iterable", "esnext"],
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ],
     "allowJs": false,
     "skipLibCheck": true,
     "strict": true,
@@ -19,7 +23,18 @@
       }
     ],
     "paths": {
-      "@/*": ["./*"]
+      "@/*": [
+        "./*"
+      ],
+      "@/components/ui/*": [
+        "../../packages/ui/src/*"
+      ],
+      "@/lib/utils": [
+        "../../packages/ui/src/utils.ts"
+      ],
+      "@/components/ui": [
+        "../../packages/ui/src"
+      ]
     }
   },
   "include": [
@@ -29,5 +44,8 @@
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts"
   ],
-  "exclude": ["node_modules"]
+  "exclude": [
+    "node_modules"
+  ],
+  "extends": "@blocksignal/config/tsconfig.json"
 }

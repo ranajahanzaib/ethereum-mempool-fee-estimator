@@ -69,6 +69,8 @@ uv run blocksignal aggregate-timing --data-dir datasets
 uv run blocksignal build-families --data-dir datasets
 ```
 
+The [frontend workspace guide](docs/frontend-stack.md) describes the shared packages and development checks.
+
 The [analytical storage guide](docs/analytics.md) covers indexed DuckDB summaries, partitioned exports and bounded queries.
 
 The [submission-time feature guide](docs/feature-engineering.md) explains the feature registry and optional base-fee snapshots.
