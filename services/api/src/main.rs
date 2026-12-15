@@ -1,11 +1,20 @@
+mod runtime;
+
 use axum::{
     Json, Router,
+    extract::State,
     http::{HeaderValue, Method, StatusCode, header},
+    middleware,
+    response::IntoResponse,
     routing::{get, post},
 };
 use fee_engine::{FeeError, U256, dynamic_effective_priority_fee, legacy_effective_priority_fee};
 use serde::{Deserialize, Serialize};
-use std::{env, net::SocketAddr};
+use std::{
+    env,
+    net::SocketAddr,
+    sync::{Arc, atomic::Ordering},
+};
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 
 #[derive(Serialize)]
@@ -151,23 +160,71 @@ async fn prediction() -> (StatusCode, Json<serde_json::Value>) {
     )
 }
 
+async fn ready(State(runtime): State<Arc<runtime::Runtime>>) -> impl IntoResponse {
+    if runtime.ready.load(Ordering::Acquire) {
+        (StatusCode::OK, "ready")
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, "shutting down")
+    }
+}
+
+async fn metrics(State(runtime): State<Arc<runtime::Runtime>>) -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        runtime.metrics(),
+    )
+}
+
+async fn openapi() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        include_str!("openapi.json"),
+    )
+}
+
+fn build_app(runtime: Arc<runtime::Runtime>, origin: HeaderValue) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(origin)
+        .allow_methods([Method::GET, Method::POST])
+        .allow_headers([header::CONTENT_TYPE]);
+    let api = Router::new()
+        .route("/api/v1/fees/calculate", post(calculate_fees))
+        .route("/api/v1/fees/next-base-fee", post(calculate_next_base_fee))
+        .route("/api/v1/predictions", post(prediction))
+        .route("/v1/fees/calculate", post(calculate_fees))
+        .route("/v1/fees/next-base-fee", post(calculate_next_base_fee))
+        .route("/v1/predictions", post(prediction))
+        .layer(middleware::from_fn_with_state(
+            runtime.clone(),
+            runtime::protect,
+        ));
+    let operations = Router::new()
+        .route("/health", get(health))
+        .route("/ready", get(ready))
+        .route("/metrics", get(metrics))
+        .route("/openapi.json", get(openapi))
+        .route("/api/v1/health", get(health))
+        .route("/api/v1/ready", get(ready))
+        .route("/api/v1/metrics", get(metrics))
+        .route("/api/v1/openapi.json", get(openapi))
+        .with_state(runtime);
+    api.merge(operations)
+        .layer(cors)
+        .layer(TraceLayer::new_for_http())
+}
+
 #[tokio::main]
 async fn main() {
     let allowed_origin =
         env::var("API_CORS_ORIGIN").unwrap_or_else(|_| "http://localhost:3000".into());
     let origin =
         HeaderValue::from_str(&allowed_origin).expect("API_CORS_ORIGIN must be a valid origin");
-    let cors = CorsLayer::new()
-        .allow_origin(origin)
-        .allow_methods([Method::GET, Method::POST])
-        .allow_headers([header::CONTENT_TYPE]);
-    let app = Router::new()
-        .route("/health", get(health))
-        .route("/v1/fees/calculate", post(calculate_fees))
-        .route("/v1/fees/next-base-fee", post(calculate_next_base_fee))
-        .route("/v1/predictions", post(prediction))
-        .layer(cors)
-        .layer(TraceLayer::new_for_http());
+    let config = runtime::Config::from_env().expect("invalid API configuration");
+    let runtime = Arc::new(runtime::Runtime::new(config));
+    let app = build_app(runtime.clone(), origin);
     let address: SocketAddr = env::var("API_BIND")
         .unwrap_or_else(|_| "127.0.0.1:8080".into())
         .parse()
@@ -175,12 +232,127 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .expect("bind API listener");
-    axum::serve(listener, app).await.expect("serve API");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(runtime::shutdown_signal(runtime))
+        .await
+        .expect("serve API");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use axum::body::{Body, to_bytes};
+    use tower::ServiceExt;
+
+    fn test_app() -> (Router, Arc<runtime::Runtime>) {
+        let runtime = Arc::new(runtime::Runtime::new(runtime::Config::default()));
+        (
+            build_app(
+                runtime.clone(),
+                HeaderValue::from_static("http://localhost:3000"),
+            ),
+            runtime,
+        )
+    }
+
+    fn request(method: &str, path: &str, body: &str) -> axum::http::Request<Body> {
+        axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn versioned_routes_and_legacy_aliases_cache_successes() {
+        let (app, runtime) = test_app();
+        let body = r#"{"tx_type":"dynamic","base_fee_wei":"100","max_fee_wei":"105","max_priority_fee_wei":"10"}"#;
+        for path in [
+            "/api/v1/fees/calculate",
+            "/api/v1/fees/calculate",
+            "/v1/fees/calculate",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(request("POST", path, body))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["effective_priority_fee_wei"], "5");
+        }
+        let bad = r#"{"tx_type":"dynamic","base_fee_wei":"bad"}"#;
+        for _ in 0..2 {
+            let response = app
+                .clone()
+                .oneshot(request("POST", "/api/v1/fees/calculate", bad))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        let metrics = runtime.metrics();
+        assert!(metrics.contains("blocksignal_api_cache_hits_total 1"));
+        assert!(metrics.contains("blocksignal_api_cache_misses_total 4"));
+    }
+
+    #[tokio::test]
+    async fn operations_and_spec_reflect_runtime_state() {
+        let (app, runtime) = test_app();
+        for path in ["/health", "/ready", "/metrics", "/api/v1/openapi.json"] {
+            let response = app.clone().oneshot(request("GET", path, "")).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            if path.ends_with("openapi.json") {
+                let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+                let spec: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(spec["openapi"], "3.1.0");
+                assert!(spec["paths"]["/api/v1/fees/calculate"]["post"].is_object());
+            }
+        }
+        runtime.ready.store(false, Ordering::Release);
+        assert_eq!(
+            app.clone()
+                .oneshot(request("GET", "/ready", ""))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            app.oneshot(request("POST", "/api/v1/predictions", ""))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[tokio::test]
+    async fn request_size_and_prediction_unavailability_are_reported() {
+        let (app, _) = test_app();
+        let response = app
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/api/v1/fees/calculate",
+                &"x".repeat(16 * 1024 + 1),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let response = app
+            .oneshot(request("POST", "/api/v1/predictions", ""))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["status"],
+            "unavailable"
+        );
+    }
 
     #[tokio::test]
     async fn dynamic_fee_tip_respects_remaining_cap() {
