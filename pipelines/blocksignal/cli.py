@@ -3,14 +3,17 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import sys
 from datetime import date, timedelta
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
 import hashlib
 
+from duckdb import Error as DuckDBError
 import polars as pl
 
+from .analytics import RESOLUTIONS, AnalyticsStore, benchmark_analytics, build_analytics
 from .features import FEATURE_REGISTRY
 from .families import build_replacement_families
 from .ingest import acquire
@@ -39,6 +42,22 @@ def main():
     aggregate = commands.add_parser("aggregate-timing", help="compute daily descriptive inclusion-delay aggregates")
     aggregate.add_argument("--data-dir", type=Path, default=Path("datasets"))
     aggregate.add_argument("--output", type=Path)
+    build = commands.add_parser("build-duckdb", help="build indexed multi-resolution analytical storage")
+    build.add_argument("--data-dir", type=Path, default=Path("datasets"))
+    build.add_argument("--output", type=Path)
+    build.add_argument("--replace", action="store_true")
+    build.add_argument("--threads", type=int, default=4)
+    build.add_argument("--memory-limit", default="4GB")
+    for name in ("query-analytics", "benchmark-analytics"):
+        query = commands.add_parser(name)
+        query.add_argument("--directory", type=Path, default=Path("datasets/analytics"))
+        query.add_argument("--resolution", choices=RESOLUTIONS, required=True)
+        query.add_argument("--start", type=int, required=True)
+        query.add_argument("--end", type=int, required=True)
+        query.add_argument("--chain-id")
+        query.add_argument("--limit", type=int, default=1000)
+        if name == "benchmark-analytics":
+            query.add_argument("--iterations", type=int, default=20)
     families = commands.add_parser("build-families", help="export observed same-nonce competition and fee bumps")
     families.add_argument("--data-dir", type=Path, default=Path("datasets"))
     families.add_argument("--output", type=Path)
@@ -72,6 +91,24 @@ def main():
         try:
             print(json.dumps(aggregate_inclusion_timing(args.data_dir, args.output), indent=2))
         except FileNotFoundError as error:
+            parser.error(str(error))
+    elif args.command == "build-duckdb":
+        try:
+            print(json.dumps(build_analytics(args.data_dir, args.output, replace=args.replace,
+                                             threads=args.threads, memory_limit=args.memory_limit,
+                                             progress=lambda message: print(message, file=sys.stderr, flush=True)), indent=2))
+        except (FileNotFoundError, FileExistsError, ValueError, DuckDBError) as error:
+            parser.error(str(error))
+    elif args.command in ("query-analytics", "benchmark-analytics"):
+        try:
+            if args.command == "query-analytics":
+                with AnalyticsStore(args.directory) as store:
+                    result = store.query(args.resolution, args.start, args.end, chain_id=args.chain_id, limit=args.limit)
+            else:
+                result = benchmark_analytics(args.directory, args.resolution, args.start, args.end,
+                                             chain_id=args.chain_id, limit=args.limit, iterations=args.iterations)
+            print(json.dumps(result, indent=2, default=str))
+        except (FileNotFoundError, ValueError, DuckDBError) as error:
             parser.error(str(error))
     elif args.command == "build-families":
         try:

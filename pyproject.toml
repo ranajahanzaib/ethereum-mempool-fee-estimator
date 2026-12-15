@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Reproducible Ethereum mempool data acquisition and inclusion research"
 requires-python = ">=3.12"
 dependencies = [
+    "duckdb>=2.0.1",
     "httpx",
     "polars",
     "pyarrow",
