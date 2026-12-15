@@ -3,7 +3,7 @@ DATA_DIR ?= datasets
 START ?=
 END ?=
 
-.PHONY: setup doctor dev download-quickstart download-research validate-data normalize build-analytics build-labels train-baseline test lint build clean
+.PHONY: setup doctor dev download-quickstart download-research validate-data normalize build-analytics build-families build-labels train-baseline test lint build clean
 
 setup:
 	UV_CACHE_DIR=$(UV_CACHE_DIR) uv sync
@@ -34,6 +34,9 @@ normalize:
 
 build-analytics:
 	UV_CACHE_DIR=$(UV_CACHE_DIR) uv run blocksignal aggregate-timing --data-dir $(DATA_DIR)
+
+build-families:
+	UV_CACHE_DIR=$(UV_CACHE_DIR) uv run blocksignal build-families --data-dir $(DATA_DIR)
 
 build-labels: normalize
 	@echo "Lifecycle labels are limited to archive inclusion metadata; right-censoring and competing-risk labels require a verified observation cutoff."
