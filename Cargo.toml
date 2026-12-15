@@ -1,3 +1,7 @@
 [workspace]
-members = ["crates/fee-engine", "services/api"]
+members = ["crates/ethereum-core", "crates/transaction-decoder", "crates/analytics", "crates/fee-engine", "services/api"]
 resolver = "3"
+
+# Native DuckDB debug symbols greatly increase test build size and time.
+[profile.dev.package.libduckdb-sys]
+debug = 0

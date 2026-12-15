@@ -71,7 +71,7 @@ uv run blocksignal build-families --data-dir datasets
 
 The [frontend workspace guide](docs/frontend-stack.md) describes the shared packages and development checks. The [workspace shell guide](docs/workspace-shell.md) covers navigation and keyboard controls. The [coverage guide](docs/data-quality.md#coverage-workspace) and [workspace preferences](docs/workspace-preferences.md) describe the data, methodology and settings routes.
 
-The [analytical storage guide](docs/analytics.md) covers indexed DuckDB summaries, partitioned exports and bounded queries.
+The [analytical storage guide](docs/analytics.md) covers indexed DuckDB summaries, partitioned exports and bounded queries. The [Rust crates guide](docs/rust-crates.md) covers protocol decoding and the read-only analytics pool.
 
 The [submission-time feature guide](docs/feature-engineering.md) explains the feature registry and optional base-fee snapshots.
 
