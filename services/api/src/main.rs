@@ -74,6 +74,43 @@ struct ReplayEventsRange {
     limit: Option<usize>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PressureQuery {
+    start_ms: i64,
+    end_ms: i64,
+    min_band: Option<i32>,
+    max_band: Option<i32>,
+    tx_type: Option<String>,
+    source: Option<String>,
+}
+
+async fn pressure(
+    State(store): State<Option<Arc<AnalyticsStore>>>,
+    Query(query): Query<PressureQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let store = store.ok_or_else(replay_unavailable)?;
+    tokio::task::spawn_blocking(move || {
+        store.pressure(
+            query.start_ms,
+            query.end_ms,
+            query.min_band.unwrap_or(0),
+            query.max_band.unwrap_or(9),
+            query.tx_type.as_deref(),
+            query.source.as_deref(),
+        )
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "pressure query failed".into(),
+        )
+    })?
+    .map(|result| Json(serde_json::json!(result)))
+    .map_err(replay_error)
+}
+
 async fn replay_periods(
     State(store): State<Option<Arc<AnalyticsStore>>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
@@ -314,6 +351,7 @@ fn build_app(
         .route("/api/v1/openapi.json", get(openapi))
         .with_state(runtime.clone());
     let replay = Router::new()
+        .route("/api/v1/network/pressure", get(pressure))
         .route("/api/v1/replay/periods", get(replay_periods))
         .route("/api/v1/replay/events", get(replay_events))
         .route("/api/v1/replay/blocks", get(replay_blocks))

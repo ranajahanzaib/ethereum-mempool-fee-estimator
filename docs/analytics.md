@@ -50,6 +50,11 @@ These are archive record counts; repeat observations are not deduplicated. The
 API bounds replay event queries to six hours and 5,000 rows, and block queries
 to seven days and 5,000 rows. `replay_periods` reports available UTC dates.
 
+Format 3 adds `pressure_events`, indexed by minute and grouped by event kind,
+priority fee cap band, transaction type and recorded source value. It stores
+record counts, sums of known gas limits and counts with known gas limits.
+See [Mempool Observatory](mempool-observatory.md) for query and display semantics.
+
 ## Performance
 
 The benchmark warms the connection and query once, then reports elapsed

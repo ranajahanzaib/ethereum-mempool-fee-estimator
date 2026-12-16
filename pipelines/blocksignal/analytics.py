@@ -15,7 +15,7 @@ import pyarrow.parquet as pq
 
 RESOLUTIONS = {"second": 1_000, "minute": 60_000, "hour": 3_600_000, "day": 86_400_000, "block": None}
 MAX_QUERY_ROWS = 10_000
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 REQUIRED_COLUMNS = {"chain_id", "observed_at_ms", "block_number", "inclusion_delay_ms"}
 
 METRICS = """
@@ -92,7 +92,7 @@ def build_analytics(
         manifest = target / "manifest.json"
         if not manifest.is_file() or not (target / "analytics.duckdb").is_file():
             raise ValueError("refusing to replace a directory without an analytics manifest and database")
-        if json.loads(manifest.read_text()).get("format_version") != FORMAT_VERSION:
+        if json.loads(manifest.read_text()).get("format_version") not in (1, 2, FORMAT_VERSION):
             raise ValueError("refusing to replace an unrecognized analytics store")
     target.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
@@ -110,6 +110,8 @@ def build_analytics(
             tx_type_expr = "CAST(tx_type AS VARCHAR)" if "tx_type" in optional else "NULL::VARCHAR"
             priority_expr = "TRY_CAST(priority_fee_wei AS HUGEINT)" if "priority_fee_wei" in optional else "NULL::HUGEINT"
             block_time_expr = "TRY_CAST(block_timestamp_ms AS BIGINT)" if "block_timestamp_ms" in optional else "NULL::BIGINT"
+            source_expr = "CAST(sources AS VARCHAR)" if "sources" in optional else "NULL::VARCHAR"
+            gas_expr = "TRY_CAST(gas_limit AS DOUBLE)" if "gas_limit" in optional else "NULL::DOUBLE"
             connection.execute(f"""
                 CREATE TEMP VIEW observations AS
                 SELECT CAST(chain_id AS VARCHAR) AS chain_id,
@@ -200,6 +202,8 @@ def build_analytics(
                        {tx_type_expr} AS tx_type,
                        {priority_expr} AS priority_fee_wei,
                        {block_time_expr} AS block_timestamp_ms,
+                       {source_expr} AS source_value,
+                       {gas_expr} AS gas_limit,
                        {replay_fee_band} AS fee_band,
                        CASE WHEN block_number > 0 THEN 'included' ELSE 'unknown' END AS recorded_outcome
                 FROM read_parquet([{', '.join(_literal(str(path.resolve())) for path in paths)}], union_by_name = true)
@@ -235,6 +239,39 @@ def build_analytics(
             """)
             connection.execute("CREATE INDEX idx_replay_blocks_timestamp ON replay_blocks(timestamp_ms)")
 
+            report("Building pressure landscape aggregates")
+            # Decade bands in wei; zero and missing values remain separate.
+            connection.execute(f"""
+                CREATE TABLE pressure_events AS
+                WITH classified AS (
+                    SELECT *, CASE WHEN priority_fee_wei IS NULL OR priority_fee_wei < 0 THEN 0
+                        WHEN priority_fee_wei = 0 THEN 1
+                        WHEN priority_fee_wei < 1000000 THEN 2
+                        WHEN priority_fee_wei < 10000000 THEN 3
+                        WHEN priority_fee_wei < 100000000 THEN 4
+                        WHEN priority_fee_wei < 1000000000 THEN 5
+                        WHEN priority_fee_wei < 10000000000 THEN 6
+                        WHEN priority_fee_wei < 100000000000 THEN 7
+                        WHEN priority_fee_wei < 1000000000000 THEN 8 ELSE 9 END AS pressure_band
+                    FROM ({replay_observations})
+                ), events AS (
+                    SELECT (observed_at_ms // 60000) * 60000 AS bucket, 'arrival' AS kind,
+                           pressure_band AS fee_band, tx_type, source_value, gas_limit
+                    FROM classified WHERE observed_at_ms >= 0
+                    UNION ALL
+                    SELECT (block_timestamp_ms // 60000) * 60000 AS bucket, 'inclusion' AS kind,
+                           pressure_band AS fee_band, tx_type, source_value, gas_limit
+                    FROM classified WHERE block_number > 0 AND block_timestamp_ms >= 0
+                )
+                SELECT bucket, kind, fee_band, COALESCE(tx_type, 'unknown') AS tx_type,
+                       COALESCE(NULLIF(source_value, ''), 'unknown') AS source,
+                       count(*) AS records,
+                       sum(CASE WHEN gas_limit >= 0 AND isfinite(gas_limit) THEN gas_limit ELSE 0 END) AS gas,
+                       count(*) FILTER (WHERE gas_limit >= 0 AND isfinite(gas_limit)) AS gas_known
+                FROM events GROUP BY bucket, kind, fee_band, tx_type, source
+            """)
+            connection.execute("CREATE INDEX idx_pressure_events_bucket ON pressure_events(bucket)")
+
             report("Indexing summaries and exporting block partitions")
             counts = {}
             for resolution in RESOLUTIONS:
@@ -242,6 +279,7 @@ def build_analytics(
                 counts[resolution] = connection.execute(f"SELECT count(*) FROM summary_{resolution}").fetchone()[0]
             counts["replay_events"] = connection.execute("SELECT count(*) FROM replay_events").fetchone()[0]
             counts["replay_blocks"] = connection.execute("SELECT count(*) FROM replay_blocks").fetchone()[0]
+            counts["pressure_events"] = connection.execute("SELECT count(*) FROM pressure_events").fetchone()[0]
             if counts["block"]:
                 destination = staging / "parquet" / "resolution=block"
                 connection.execute(f"""
