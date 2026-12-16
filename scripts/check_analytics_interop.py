@@ -35,6 +35,11 @@ def main():
             "observed_at_ms": [1000, 1500, 2000, 2000, 86_400_000],
             "block_number": [10, 10, 11, 10, 0],
             "inclusion_delay_ms": [100, 300, -1, 50, 0],
+            "block_timestamp_ms": ["60000", "60000", "120000", "60000", None],
+            "tx_type": ["2", "2", "0", "2", None],
+            "priority_fee_wei": ["1000000000", "0", None, "1000000000", None],
+            "gas_limit": ["21000", "21000", None, "30000", None],
+            "sources": ["observer-a", "observer-a", None, "observer-b", None],
         }).write_parquet(normalized / "sample.parquet")
         build_analytics(root)
         directory = root / "analytics"
@@ -57,7 +62,16 @@ def main():
                 actual = json.loads(output)
                 if actual != expected:
                     raise AssertionError(f"{resolution}: expected {expected!r}, got {actual!r}")
-        print(f"Matched Python and Rust results for {len(cases)} snapshot queries.")
+        pressure = json.loads(subprocess.check_output([
+            query_example, str(directory / "analytics.duckdb"), "pressure",
+            "0", "180000", "0", "9", "2", "observer-a",
+        ], text=True))
+        assert pressure["bucket_width_ms"] == 60000
+        assert [(c["bucket"], c["fee_band"], c["arrivals"], c["inclusions"])
+                for c in pressure["cells"]] == [(0, 1, 1, 0), (0, 6, 1, 0), (60000, 1, 0, 1), (60000, 6, 0, 1)]
+        assert pressure["cells"][0]["arrival_gas"] == 21000
+        assert {s["source"] for s in pressure["sources"]} == {"observer-a", "observer-b"}
+        print(f"Matched Python and Rust results for {len(cases)} snapshot queries and pressure aggregates.")
 
 
 if __name__ == "__main__":

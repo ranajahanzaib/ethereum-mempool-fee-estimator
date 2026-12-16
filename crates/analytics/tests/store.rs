@@ -38,11 +38,36 @@ fn snapshot() -> (tempfile::TempDir, std::path::PathBuf) {
             timestamp_ms BIGINT, block_number BIGINT, observed_transactions BIGINT, chain_count BIGINT
         );
         INSERT INTO replay_blocks VALUES (120000, 10, 2, 1), (180000, 11, 1, 1);
+        CREATE TABLE pressure_events (bucket BIGINT, kind VARCHAR, fee_band INTEGER, tx_type VARCHAR,
+            source VARCHAR, records BIGINT, gas DOUBLE, gas_known BIGINT);
+        INSERT INTO pressure_events VALUES
+          (60000, 'arrival', 6, '2', 'observer', 4, 84000, 4),
+          (60000, 'inclusion', 6, '2', 'observer', 2, 42000, 2),
+          (120000, 'arrival', 0, '0', 'unknown', 1, 0, 0);
     ",
         )
         .unwrap();
     drop(connection);
     (dir, path)
+}
+
+#[test]
+fn pressure_filters_and_bounds_are_respected() {
+    let (_dir, path) = snapshot();
+    let store = AnalyticsStore::open(path, 1).unwrap();
+    let result = store.pressure(0, 180000, 0, 9, None, None).unwrap();
+    assert_eq!(result.cells.len(), 2);
+    assert_eq!(result.cells[0].arrivals, 4);
+    assert_eq!(result.cells[0].inclusions, 2);
+    assert_eq!(result.cells[0].arrival_gas, 84000.0);
+    let filtered = store
+        .pressure(0, 180000, 6, 6, Some("2"), Some("observer"))
+        .unwrap();
+    assert_eq!(filtered.cells.len(), 1);
+    assert_eq!(filtered.sources.len(), 1);
+    assert!(store.pressure(1, 180000, 0, 9, None, None).is_err());
+    assert!(store.pressure(0, 86_460_000, 0, 9, None, None).is_err());
+    assert!(store.pressure(0, 180000, 8, 2, None, None).is_err());
 }
 
 #[test]

@@ -2,6 +2,22 @@ use analytics::{AnalyticsStore, Resolution};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.get(1).is_some_and(|arg| arg == "pressure") {
+        if args.len() != 8 {
+            return Err("usage: query_snapshot DATABASE pressure START END MIN_BAND MAX_BAND TYPE_OR_DASH SOURCE_OR_DASH".into());
+        }
+        let store = AnalyticsStore::open(&args[0], 1)?;
+        let result = store.pressure(
+            args[2].parse()?,
+            args[3].parse()?,
+            args[4].parse()?,
+            args[5].parse()?,
+            (args[6] != "-").then_some(args[6].as_str()),
+            (args[7] != "-").then_some(args[7].as_str()),
+        )?;
+        println!("{}", serde_json::to_string(&result)?);
+        return Ok(());
+    }
     if args.len() != 6 {
         return Err(
             "usage: query_snapshot DATABASE RESOLUTION START END CHAIN_OR_DASH LIMIT".into(),

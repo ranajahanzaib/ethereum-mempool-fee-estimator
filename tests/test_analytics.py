@@ -27,12 +27,12 @@ def test_indexed_summaries_and_partitioned_exports(tmp_path):
     result = build_analytics(tmp_path)
     assert result["input_rows"] == 8
     assert result["valid_observation_rows"] == 7
-    assert result["summary_rows"] == {"second": 4, "minute": 3, "hour": 3, "day": 3, "block": 3, "replay_events": 2, "replay_blocks": 0}
+    assert result["summary_rows"] == {"second": 4, "minute": 3, "hour": 3, "day": 3, "block": 3, "replay_events": 2, "replay_blocks": 0, "pressure_events": 2}
     directory = tmp_path / "analytics"
     assert (directory / "parquet" / "resolution=second" / "observation_date=1970-01-01").is_dir()
-    assert json.loads((directory / "manifest.json").read_text())["format_version"] == 2
+    assert json.loads((directory / "manifest.json").read_text())["format_version"] == 3
     with duckdb.connect(str(directory / "analytics.duckdb"), read_only=True) as connection:
-        assert connection.execute("SELECT count(*) FROM duckdb_indexes()").fetchone()[0] == 7
+        assert connection.execute("SELECT count(*) FROM duckdb_indexes()").fetchone()[0] == 8
         assert connection.execute(
             "SELECT sum(observed_transactions) FROM read_parquet(?, hive_partitioning=true)",
             [str(directory / "parquet" / "resolution=second" / "**" / "*.parquet")],
@@ -75,6 +75,30 @@ def test_replay_aggregates_arrivals_inclusions_fees_and_outcomes(tmp_path):
         ).fetchall()
         assert inclusions == [(120000, 1), (120000000, 1)]
         assert connection.execute("SELECT count(*) FROM replay_blocks").fetchone()[0] == 2
+
+
+def test_pressure_bands_preserve_source_and_gas_coverage(tmp_path):
+    write_partition(tmp_path, "a.parquet", [
+        {**row(60_100, 10, 100), "block_timestamp_ms": "120000", "tx_type": "2",
+         "priority_fee_wei": "1000000000", "gas_limit": "21000", "sources": "observer-a"},
+        {**row(60_900, 0, 0), "block_timestamp_ms": None, "tx_type": "0",
+         "priority_fee_wei": None, "gas_limit": None, "sources": None},
+        {**row(120_100, 11, 0), "block_timestamp_ms": "120000", "tx_type": "2",
+         "priority_fee_wei": "0", "gas_limit": "30000", "sources": "observer-a"},
+    ])
+    build_analytics(tmp_path)
+    with duckdb.connect(str(tmp_path / "analytics" / "analytics.duckdb"), read_only=True) as connection:
+        rows = connection.execute(
+            "SELECT bucket, kind, fee_band, tx_type, source, records, gas, gas_known "
+            "FROM pressure_events ORDER BY bucket, kind, fee_band"
+        ).fetchall()
+        assert rows == [
+            (60000, "arrival", 0, "0", "unknown", 1, 0.0, 0),
+            (60000, "arrival", 6, "2", "observer-a", 1, 21000.0, 1),
+            (120000, "arrival", 1, "2", "observer-a", 1, 30000.0, 1),
+            (120000, "inclusion", 1, "2", "observer-a", 1, 30000.0, 1),
+            (120000, "inclusion", 6, "2", "observer-a", 1, 21000.0, 1),
+        ]
 
 
 def test_bounds_and_parameterized_filters(tmp_path):

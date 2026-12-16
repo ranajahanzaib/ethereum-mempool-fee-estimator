@@ -113,6 +113,33 @@ pub struct ReplayPeriod {
     pub events: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PressureCell {
+    pub bucket: i64,
+    pub fee_band: i32,
+    pub arrivals: i64,
+    pub inclusions: i64,
+    pub arrival_gas: f64,
+    pub inclusion_gas: f64,
+    pub arrival_gas_known: i64,
+    pub inclusion_gas_known: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PressureSource {
+    pub source: String,
+    pub arrivals: i64,
+    pub inclusions: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PressureResult {
+    pub bucket_width_ms: i64,
+    pub cells: Vec<PressureCell>,
+    pub sources: Vec<PressureSource>,
+    pub sources_truncated: bool,
+}
+
 /// A fixed pool of independent connections to one immutable snapshot.
 /// Open a new store when a new snapshot is published.
 pub struct AnalyticsStore {
@@ -155,6 +182,7 @@ impl AnalyticsStore {
         }
         first.prepare("SELECT bucket, event_kind, tx_type, fee_band, event_count, included_count, unknown_count, ambiguous_count FROM replay_events LIMIT 0")?;
         first.prepare("SELECT timestamp_ms, block_number, observed_transactions, chain_count FROM replay_blocks LIMIT 0")?;
+        first.prepare("SELECT bucket, kind, fee_band, tx_type, source, records, gas, gas_known FROM pressure_events LIMIT 0")?;
         let mut connections = Vec::with_capacity(connection_count);
         for _ in 1..connection_count {
             connections.push(first.try_clone()?);
@@ -259,6 +287,91 @@ impl AnalyticsStore {
                 })
             })?
             .collect::<duckdb::Result<Vec<_>>>()?)
+    }
+
+    /// Aggregate at most 120 time columns and ten logarithmic fee bands.
+    pub fn pressure(
+        &self,
+        start: i64,
+        end: i64,
+        min_band: i32,
+        max_band: i32,
+        tx_type: Option<&str>,
+        source: Option<&str>,
+    ) -> Result<PressureResult, AnalyticsError> {
+        if start < 0
+            || end <= start
+            || start % 60_000 != 0
+            || end % 60_000 != 0
+            || end - start > 86_400_000
+            || !(0..=9).contains(&min_band)
+            || !(min_band..=9).contains(&max_band)
+        {
+            return Err(AnalyticsError::InvalidQuery(
+                "pressure range must be at most one day with bands from 0 to 9",
+            ));
+        }
+        if tx_type.is_some_and(|v| !["0", "1", "2", "3", "4", "unknown"].contains(&v))
+            || source.is_some_and(|v| v.len() > 1024)
+        {
+            return Err(AnalyticsError::InvalidQuery("invalid pressure filter"));
+        }
+        let width = (((end - start + 120 * 60_000 - 1) / (120 * 60_000)).max(1)) * 60_000;
+        let lease = self.acquire()?;
+        let connection = lease.connection.as_ref().expect("leased connection");
+        let mut cells = connection.prepare(
+            "SELECT ?1 + ((bucket - ?1) // ?3) * ?3 AS time_bucket, fee_band, \
+             CAST(sum(records) FILTER (WHERE kind = 'arrival') AS BIGINT), \
+             CAST(sum(records) FILTER (WHERE kind = 'inclusion') AS BIGINT), \
+             sum(gas) FILTER (WHERE kind = 'arrival'), sum(gas) FILTER (WHERE kind = 'inclusion'), \
+             CAST(sum(gas_known) FILTER (WHERE kind = 'arrival') AS BIGINT), \
+             CAST(sum(gas_known) FILTER (WHERE kind = 'inclusion') AS BIGINT) \
+             FROM pressure_events WHERE bucket >= ?1 AND bucket < ?2 AND fee_band BETWEEN ?4 AND ?5 \
+             AND (CAST(?6 AS VARCHAR) IS NULL OR tx_type = ?6) \
+             AND (CAST(?7 AS VARCHAR) IS NULL OR source = ?7) \
+             GROUP BY time_bucket, fee_band ORDER BY time_bucket, fee_band"
+        )?;
+        let cells = cells
+            .query_map(
+                params![start, end, width, min_band, max_band, tx_type, source],
+                |r| {
+                    Ok(PressureCell {
+                        bucket: r.get(0)?,
+                        fee_band: r.get(1)?,
+                        arrivals: r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                        inclusions: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                        arrival_gas: r.get::<_, Option<f64>>(4)?.unwrap_or(0.0),
+                        inclusion_gas: r.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
+                        arrival_gas_known: r.get::<_, Option<i64>>(6)?.unwrap_or(0),
+                        inclusion_gas_known: r.get::<_, Option<i64>>(7)?.unwrap_or(0),
+                    })
+                },
+            )?
+            .collect::<duckdb::Result<Vec<_>>>()?;
+        // Source coverage is shown for the selected time, band and type, including other sources.
+        let mut sources = connection.prepare(
+            "SELECT source, CAST(coalesce(sum(records) FILTER (WHERE kind = 'arrival'), 0) AS BIGINT), \
+             CAST(coalesce(sum(records) FILTER (WHERE kind = 'inclusion'), 0) AS BIGINT) \
+             FROM pressure_events WHERE bucket >= ?1 AND bucket < ?2 AND fee_band BETWEEN ?3 AND ?4 \
+             AND (CAST(?5 AS VARCHAR) IS NULL OR tx_type = ?5) \
+             GROUP BY source ORDER BY sum(records) DESC, source LIMIT 101"
+        )?;
+        let sources = sources
+            .query_map(params![start, end, min_band, max_band, tx_type], |r| {
+                Ok(PressureSource {
+                    source: r.get(0)?,
+                    arrivals: r.get(1)?,
+                    inclusions: r.get(2)?,
+                })
+            })?
+            .collect::<duckdb::Result<Vec<_>>>()?;
+        let sources_truncated = sources.len() > 100;
+        Ok(PressureResult {
+            bucket_width_ms: width,
+            cells,
+            sources: sources.into_iter().take(100).collect(),
+            sources_truncated,
+        })
     }
 
     pub fn replay_events(
