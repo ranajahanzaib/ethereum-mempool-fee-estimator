@@ -15,7 +15,7 @@ import pyarrow.parquet as pq
 
 RESOLUTIONS = {"second": 1_000, "minute": 60_000, "hour": 3_600_000, "day": 86_400_000, "block": None}
 MAX_QUERY_ROWS = 10_000
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 REQUIRED_COLUMNS = {"chain_id", "observed_at_ms", "block_number", "inclusion_delay_ms"}
 
 METRICS = """
@@ -106,12 +106,19 @@ def build_analytics(
         connection = duckdb.connect(str(staging / "analytics.duckdb"), config=config)
         try:
             files = ", ".join(_literal(str(path.resolve())) for path in paths)
+            optional = set().union(*(set(pq.read_schema(path).names) for path in paths))
+            tx_type_expr = "CAST(tx_type AS VARCHAR)" if "tx_type" in optional else "NULL::VARCHAR"
+            priority_expr = "TRY_CAST(priority_fee_wei AS HUGEINT)" if "priority_fee_wei" in optional else "NULL::HUGEINT"
+            block_time_expr = "TRY_CAST(block_timestamp_ms AS BIGINT)" if "block_timestamp_ms" in optional else "NULL::BIGINT"
             connection.execute(f"""
                 CREATE TEMP VIEW observations AS
                 SELECT CAST(chain_id AS VARCHAR) AS chain_id,
                        CAST(observed_at_ms AS BIGINT) AS observed_at_ms,
                        CAST(block_number AS BIGINT) AS block_number,
                        CAST(inclusion_delay_ms AS BIGINT) AS inclusion_delay_ms,
+                       {tx_type_expr} AS tx_type,
+                       {priority_expr} AS priority_fee_wei,
+                       {block_time_expr} AS block_timestamp_ms,
                        CASE WHEN block_number > 0 AND inclusion_delay_ms >= 0
                             THEN inclusion_delay_ms END AS valid_delay
                 FROM read_parquet([{files}], union_by_name = true)
@@ -177,11 +184,64 @@ def build_analytics(
                 """)
                 connection.execute(f"INSERT INTO summary_block {_summary_sql('block')}")
 
+            report("Building replay event and block summaries")
+            replay_fee_band = """CASE
+                WHEN TRY_CAST(priority_fee_wei AS HUGEINT) IS NULL THEN 'unknown'
+                WHEN TRY_CAST(priority_fee_wei AS HUGEINT) < 100000000 THEN 'under_0_1_gwei'
+                WHEN TRY_CAST(priority_fee_wei AS HUGEINT) < 1000000000 THEN '0_1_to_1_gwei'
+                WHEN TRY_CAST(priority_fee_wei AS HUGEINT) < 5000000000 THEN '1_to_5_gwei'
+                WHEN TRY_CAST(priority_fee_wei AS HUGEINT) < 20000000000 THEN '5_to_20_gwei'
+                ELSE '20_gwei_or_more' END"""
+            replay_observations = f"""
+                SELECT CAST(chain_id AS VARCHAR) AS chain_id,
+                       CAST(observed_at_ms AS BIGINT) AS observed_at_ms,
+                       CAST(block_number AS BIGINT) AS block_number,
+                       CAST(inclusion_delay_ms AS BIGINT) AS inclusion_delay_ms,
+                       {tx_type_expr} AS tx_type,
+                       {priority_expr} AS priority_fee_wei,
+                       {block_time_expr} AS block_timestamp_ms,
+                       {replay_fee_band} AS fee_band,
+                       CASE WHEN block_number > 0 THEN 'included' ELSE 'unknown' END AS recorded_outcome
+                FROM read_parquet([{', '.join(_literal(str(path.resolve())) for path in paths)}], union_by_name = true)
+            """
+            connection.execute(f"""
+                CREATE TABLE replay_events AS
+                WITH events AS (
+                    SELECT (observed_at_ms // 60000) * 60000 AS bucket, 'arrival' AS event_kind,
+                           tx_type, fee_band, recorded_outcome, inclusion_delay_ms
+                    FROM ({replay_observations}) WHERE observed_at_ms >= 0
+                    UNION ALL
+                    SELECT (block_timestamp_ms // 60000) * 60000 AS bucket, 'inclusion' AS event_kind,
+                           tx_type, fee_band, recorded_outcome, inclusion_delay_ms
+                    FROM ({replay_observations})
+                    WHERE block_number > 0 AND block_timestamp_ms >= 0
+                )
+                SELECT bucket, event_kind, COALESCE(tx_type, 'unknown') AS tx_type, fee_band,
+                       count(*) AS event_count,
+                       count(*) FILTER (WHERE recorded_outcome = 'included') AS included_count,
+                       count(*) FILTER (WHERE recorded_outcome = 'unknown') AS unknown_count,
+                       count(*) FILTER (WHERE inclusion_delay_ms < 0) AS ambiguous_count
+                FROM events GROUP BY bucket, event_kind, tx_type, fee_band
+            """)
+            connection.execute("CREATE INDEX idx_replay_events_bucket ON replay_events(bucket)")
+            connection.execute(f"""
+                CREATE TABLE replay_blocks AS
+                SELECT block_timestamp_ms AS timestamp_ms, block_number, count(*) AS observed_transactions,
+                       count(DISTINCT chain_id) AS chain_count
+                FROM ({replay_observations})
+                WHERE block_number > 0 AND block_timestamp_ms >= 0
+                GROUP BY block_timestamp_ms, block_number
+                ORDER BY timestamp_ms, block_number
+            """)
+            connection.execute("CREATE INDEX idx_replay_blocks_timestamp ON replay_blocks(timestamp_ms)")
+
             report("Indexing summaries and exporting block partitions")
             counts = {}
             for resolution in RESOLUTIONS:
                 connection.execute(f"CREATE INDEX idx_{resolution}_bucket ON summary_{resolution}(bucket)")
                 counts[resolution] = connection.execute(f"SELECT count(*) FROM summary_{resolution}").fetchone()[0]
+            counts["replay_events"] = connection.execute("SELECT count(*) FROM replay_events").fetchone()[0]
+            counts["replay_blocks"] = connection.execute("SELECT count(*) FROM replay_blocks").fetchone()[0]
             if counts["block"]:
                 destination = staging / "parquet" / "resolution=block"
                 connection.execute(f"""

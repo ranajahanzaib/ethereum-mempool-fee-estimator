@@ -43,6 +43,13 @@ Time summaries group by chain and UTC bucket. Rows with missing or negative
 observation timestamps are excluded and counted in the manifest. The manifest records input
 partitions, row counts and build settings.
 
+The current store format also includes `replay_events` and `replay_blocks`.
+Replay events aggregate arrival records by observer minute and inclusion
+records by reported block minute, transaction type, and priority-fee band.
+These are archive record counts; repeat observations are not deduplicated. The
+API bounds replay event queries to six hours and 5,000 rows, and block queries
+to seven days and 5,000 rows. `replay_periods` reports available UTC dates.
+
 ## Performance
 
 The benchmark warms the connection and query once, then reports elapsed

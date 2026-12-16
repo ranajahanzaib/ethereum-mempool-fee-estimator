@@ -12,6 +12,9 @@ services:
       API_RATE_BURST: ${API_RATE_BURST:-200}
       API_CACHE_TTL_MS: ${API_CACHE_TTL_MS:-30000}
       API_CACHE_CAPACITY: ${API_CACHE_CAPACITY:-1024}
+      BLOCKSIGNAL_ANALYTICS_DB: /data/analytics/analytics.duckdb
+    volumes:
+      - ./datasets:/data:ro
     ports:
       - "${API_PORT:-8080}:8080"
     restart: unless-stopped

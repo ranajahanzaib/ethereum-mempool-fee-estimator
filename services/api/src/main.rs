@@ -1,8 +1,9 @@
 mod runtime;
 
+use analytics::{AnalyticsError, AnalyticsStore};
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Query, State},
     http::{HeaderValue, Method, StatusCode, header},
     middleware,
     response::IntoResponse,
@@ -53,6 +54,103 @@ struct FeeResponse {
 #[derive(Serialize)]
 struct BaseFeeResponse {
     next_base_fee_wei: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplayRange {
+    start_ms: i64,
+    end_ms: i64,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplayEventsRange {
+    start_ms: i64,
+    end_ms: i64,
+    event: Option<String>,
+    tx_type: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn replay_periods(
+    State(store): State<Option<Arc<AnalyticsStore>>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let store = store.ok_or_else(replay_unavailable)?;
+    let result = tokio::task::spawn_blocking(move || store.replay_periods())
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "replay query failed".into(),
+            )
+        })?;
+    result
+        .map(|rows| Json(serde_json::json!({"rows": rows})))
+        .map_err(replay_error)
+}
+
+async fn replay_events(
+    State(store): State<Option<Arc<AnalyticsStore>>>,
+    Query(query): Query<ReplayEventsRange>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let store = store.ok_or_else(replay_unavailable)?;
+    let result = tokio::task::spawn_blocking(move || {
+        store.replay_events(
+            query.start_ms,
+            query.end_ms,
+            query.event.as_deref(),
+            query.tx_type.as_deref(),
+            query.limit.unwrap_or(5000),
+        )
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "replay query failed".into(),
+        )
+    })?;
+    result
+        .map(|(rows, truncated)| Json(serde_json::json!({"rows": rows, "truncated": truncated})))
+        .map_err(replay_error)
+}
+
+async fn replay_blocks(
+    State(store): State<Option<Arc<AnalyticsStore>>>,
+    Query(query): Query<ReplayRange>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let store = store.ok_or_else(replay_unavailable)?;
+    let result = tokio::task::spawn_blocking(move || {
+        store.replay_blocks(query.start_ms, query.end_ms, query.limit.unwrap_or(5000))
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "replay query failed".into(),
+        )
+    })?;
+    result
+        .map(|(rows, truncated)| Json(serde_json::json!({"rows": rows, "truncated": truncated})))
+        .map_err(replay_error)
+}
+
+fn replay_unavailable() -> (StatusCode, String) {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "historical replay analytics are unavailable; build the analytics store first".into(),
+    )
+}
+fn replay_error(error: AnalyticsError) -> (StatusCode, String) {
+    match error {
+        AnalyticsError::InvalidQuery(message) => (StatusCode::BAD_REQUEST, message.into()),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "historical replay query is unavailable".into(),
+        ),
+    }
 }
 
 async fn health() -> Json<Health> {
@@ -185,7 +283,11 @@ async fn openapi() -> impl IntoResponse {
     )
 }
 
-fn build_app(runtime: Arc<runtime::Runtime>, origin: HeaderValue) -> Router {
+fn build_app(
+    runtime: Arc<runtime::Runtime>,
+    analytics: Option<Arc<AnalyticsStore>>,
+    origin: HeaderValue,
+) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(origin)
         .allow_methods([Method::GET, Method::POST])
@@ -210,8 +312,18 @@ fn build_app(runtime: Arc<runtime::Runtime>, origin: HeaderValue) -> Router {
         .route("/api/v1/ready", get(ready))
         .route("/api/v1/metrics", get(metrics))
         .route("/api/v1/openapi.json", get(openapi))
-        .with_state(runtime);
+        .with_state(runtime.clone());
+    let replay = Router::new()
+        .route("/api/v1/replay/periods", get(replay_periods))
+        .route("/api/v1/replay/events", get(replay_events))
+        .route("/api/v1/replay/blocks", get(replay_blocks))
+        .layer(middleware::from_fn_with_state(
+            runtime.clone(),
+            runtime::protect,
+        ))
+        .with_state(analytics);
     api.merge(operations)
+        .merge(replay)
         .layer(cors)
         .layer(TraceLayer::new_for_http())
 }
@@ -224,7 +336,20 @@ async fn main() {
         HeaderValue::from_str(&allowed_origin).expect("API_CORS_ORIGIN must be a valid origin");
     let config = runtime::Config::from_env().expect("invalid API configuration");
     let runtime = Arc::new(runtime::Runtime::new(config));
-    let app = build_app(runtime.clone(), origin);
+    let analytics = env::var_os("BLOCKSIGNAL_ANALYTICS_DB").and_then(|path| {
+        let path = std::path::PathBuf::from(path);
+        if !path.is_file() {
+            return None;
+        }
+        match AnalyticsStore::open(path, 8) {
+            Ok(store) => Some(Arc::new(store)),
+            Err(error) => {
+                eprintln!("Unable to open analytics store: {error}");
+                None
+            }
+        }
+    });
+    let app = build_app(runtime.clone(), analytics, origin);
     let address: SocketAddr = env::var("API_BIND")
         .unwrap_or_else(|_| "127.0.0.1:8080".into())
         .parse()
@@ -250,6 +375,7 @@ mod tests {
         (
             build_app(
                 runtime.clone(),
+                None,
                 HeaderValue::from_static("http://localhost:3000"),
             ),
             runtime,
@@ -327,6 +453,17 @@ mod tests {
                 .status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
+    }
+
+    #[tokio::test]
+    async fn replay_routes_report_missing_analytics() {
+        let (app, _) = test_app();
+        let periods = app
+            .clone()
+            .oneshot(request("GET", "/api/v1/replay/periods", ""))
+            .await
+            .unwrap();
+        assert_eq!(periods.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]

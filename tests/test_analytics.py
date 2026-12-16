@@ -27,12 +27,12 @@ def test_indexed_summaries_and_partitioned_exports(tmp_path):
     result = build_analytics(tmp_path)
     assert result["input_rows"] == 8
     assert result["valid_observation_rows"] == 7
-    assert result["summary_rows"] == {"second": 4, "minute": 3, "hour": 3, "day": 3, "block": 3}
+    assert result["summary_rows"] == {"second": 4, "minute": 3, "hour": 3, "day": 3, "block": 3, "replay_events": 2, "replay_blocks": 0}
     directory = tmp_path / "analytics"
     assert (directory / "parquet" / "resolution=second" / "observation_date=1970-01-01").is_dir()
-    assert json.loads((directory / "manifest.json").read_text())["format_version"] == 1
+    assert json.loads((directory / "manifest.json").read_text())["format_version"] == 2
     with duckdb.connect(str(directory / "analytics.duckdb"), read_only=True) as connection:
-        assert connection.execute("SELECT count(*) FROM duckdb_indexes()").fetchone()[0] == 5
+        assert connection.execute("SELECT count(*) FROM duckdb_indexes()").fetchone()[0] == 7
         assert connection.execute(
             "SELECT sum(observed_transactions) FROM read_parquet(?, hive_partitioning=true)",
             [str(directory / "parquet" / "resolution=second" / "**" / "*.parquet")],
@@ -51,6 +51,30 @@ def test_indexed_summaries_and_partitioned_exports(tmp_path):
         assert block["observed_transactions"] == 3
         assert block["delay_p50_ms"] == 300
         assert store.query("second", 0, 3000, limit=1)["truncated"] is True
+
+
+def test_replay_aggregates_arrivals_inclusions_fees_and_outcomes(tmp_path):
+    write_partition(tmp_path, "a.parquet", [
+        {**row(60_100, 10, 100), "block_timestamp_ms": "120000", "tx_type": "2", "priority_fee_wei": "1000000000"},
+        {**row(60_900, 0, 0), "block_timestamp_ms": None, "tx_type": "2", "priority_fee_wei": "20000000000"},
+        {**row(120_100, 11, -1), "block_timestamp_ms": "120000000", "tx_type": "0", "priority_fee_wei": None},
+    ])
+    build_analytics(tmp_path)
+    with duckdb.connect(str(tmp_path / "analytics" / "analytics.duckdb"), read_only=True) as connection:
+        arrivals = connection.execute(
+            "SELECT tx_type, fee_band, event_count, included_count, ambiguous_count "
+            "FROM replay_events WHERE bucket = 60000 AND event_kind = 'arrival' ORDER BY tx_type, fee_band"
+        ).fetchall()
+        assert arrivals == [("2", "1_to_5_gwei", 1, 1, 0), ("2", "20_gwei_or_more", 1, 0, 0)]
+        assert connection.execute(
+            "SELECT tx_type, fee_band, event_count, included_count, ambiguous_count "
+            "FROM replay_events WHERE bucket = 120000 AND event_kind = 'arrival'"
+        ).fetchall() == [("0", "unknown", 1, 1, 1)]
+        inclusions = connection.execute(
+            "SELECT bucket, event_count FROM replay_events WHERE event_kind = 'inclusion' ORDER BY bucket"
+        ).fetchall()
+        assert inclusions == [(120000, 1), (120000000, 1)]
+        assert connection.execute("SELECT count(*) FROM replay_blocks").fetchone()[0] == 2
 
 
 def test_bounds_and_parameterized_filters(tmp_path):
