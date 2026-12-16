@@ -10,7 +10,10 @@ use std::{
 use thiserror::Error;
 
 pub const MAX_QUERY_ROWS: usize = 10_000;
+pub const MAX_REPLAY_ROWS: usize = 5_000;
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_REPLAY_RANGE_MS: i64 = 6 * 60 * 60 * 1_000;
+const MAX_BLOCK_RANGE_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -82,6 +85,34 @@ pub struct QueryResult {
     pub rows: Vec<SummaryRow>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReplayEvent {
+    pub bucket: i64,
+    pub event_kind: String,
+    pub tx_type: String,
+    pub fee_band: String,
+    pub event_count: i64,
+    pub included_count: i64,
+    pub unknown_count: i64,
+    pub ambiguous_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReplayBlock {
+    pub timestamp_ms: i64,
+    pub block_number: i64,
+    pub observed_transactions: i64,
+    pub chain_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReplayPeriod {
+    pub date: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub events: i64,
+}
+
 /// A fixed pool of independent connections to one immutable snapshot.
 /// Open a new store when a new snapshot is published.
 pub struct AnalyticsStore {
@@ -122,6 +153,8 @@ impl AnalyticsStore {
                 resolution.table()
             ))?;
         }
+        first.prepare("SELECT bucket, event_kind, tx_type, fee_band, event_count, included_count, unknown_count, ambiguous_count FROM replay_events LIMIT 0")?;
+        first.prepare("SELECT timestamp_ms, block_number, observed_transactions, chain_count FROM replay_blocks LIMIT 0")?;
         let mut connections = Vec::with_capacity(connection_count);
         for _ in 1..connection_count {
             connections.push(first.try_clone()?);
@@ -206,6 +239,130 @@ impl AnalyticsStore {
             truncated,
             rows,
         })
+    }
+
+    pub fn replay_periods(&self) -> Result<Vec<ReplayPeriod>, AnalyticsError> {
+        let lease = self.acquire()?;
+        let connection = lease.connection.as_ref().expect("leased connection");
+        let mut statement = connection.prepare(
+            "SELECT CAST(DATE '1970-01-01' + CAST(bucket // 86400000 AS INTEGER) AS VARCHAR), \
+             min(bucket), max(bucket) + 60000, sum(event_count) \
+             FROM replay_events GROUP BY bucket // 86400000 ORDER BY bucket // 86400000",
+        )?;
+        Ok(statement
+            .query_map([], |row| {
+                Ok(ReplayPeriod {
+                    date: row.get(0)?,
+                    start_ms: row.get(1)?,
+                    end_ms: row.get(2)?,
+                    events: row.get(3)?,
+                })
+            })?
+            .collect::<duckdb::Result<Vec<_>>>()?)
+    }
+
+    pub fn replay_events(
+        &self,
+        start: i64,
+        end: i64,
+        event_kind: Option<&str>,
+        tx_type: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<ReplayEvent>, bool), AnalyticsError> {
+        if start < 0 || end <= start || end - start > MAX_REPLAY_RANGE_MS {
+            return Err(AnalyticsError::InvalidQuery(
+                "replay windows must be positive and at most six hours",
+            ));
+        }
+        if !(1..=MAX_REPLAY_ROWS).contains(&limit) {
+            return Err(AnalyticsError::InvalidQuery(
+                "replay limit must be between 1 and 5000",
+            ));
+        }
+        if event_kind.is_some_and(|kinds| {
+            kinds.is_empty()
+                || kinds
+                    .split(',')
+                    .any(|kind| !["arrival", "inclusion"].contains(&kind))
+        }) {
+            return Err(AnalyticsError::InvalidQuery(
+                "event must be arrival or inclusion",
+            ));
+        }
+        if tx_type.is_some_and(|kinds| {
+            kinds.is_empty()
+                || kinds
+                    .split(',')
+                    .any(|kind| !["0", "1", "2", "3", "unknown"].contains(&kind))
+        }) {
+            return Err(AnalyticsError::InvalidQuery(
+                "transaction type is unsupported",
+            ));
+        }
+        let lease = self.acquire()?;
+        let connection = lease.connection.as_ref().expect("leased connection");
+        let mut statement = connection.prepare(
+            "SELECT bucket, event_kind, tx_type, fee_band, event_count, included_count, unknown_count, ambiguous_count \
+             FROM replay_events WHERE bucket >= ?1 AND bucket < ?2 \
+             AND (CAST(?3 AS VARCHAR) IS NULL OR list_contains(string_split(?3, ','), event_kind)) \
+             AND (CAST(?4 AS VARCHAR) IS NULL OR list_contains(string_split(?4, ','), tx_type)) \
+             ORDER BY bucket, event_kind, tx_type, fee_band LIMIT ?5",
+        )?;
+        let rows = statement
+            .query_map(
+                params![start, end, event_kind, tx_type, (limit + 1) as i64],
+                |row| {
+                    Ok(ReplayEvent {
+                        bucket: row.get(0)?,
+                        event_kind: row.get(1)?,
+                        tx_type: row.get(2)?,
+                        fee_band: row.get(3)?,
+                        event_count: row.get(4)?,
+                        included_count: row.get(5)?,
+                        unknown_count: row.get(6)?,
+                        ambiguous_count: row.get(7)?,
+                    })
+                },
+            )?
+            .collect::<duckdb::Result<Vec<_>>>()?;
+        let truncated = rows.len() > limit;
+        Ok((rows.into_iter().take(limit).collect(), truncated))
+    }
+
+    pub fn replay_blocks(
+        &self,
+        start: i64,
+        end: i64,
+        limit: usize,
+    ) -> Result<(Vec<ReplayBlock>, bool), AnalyticsError> {
+        if start < 0 || end <= start || end - start > MAX_BLOCK_RANGE_MS {
+            return Err(AnalyticsError::InvalidQuery(
+                "block range must be positive and at most seven days",
+            ));
+        }
+        if !(1..=MAX_REPLAY_ROWS).contains(&limit) {
+            return Err(AnalyticsError::InvalidQuery(
+                "replay limit must be between 1 and 5000",
+            ));
+        }
+        let lease = self.acquire()?;
+        let connection = lease.connection.as_ref().expect("leased connection");
+        let mut statement = connection.prepare(
+            "SELECT timestamp_ms, block_number, observed_transactions, chain_count FROM replay_blocks \
+             WHERE timestamp_ms >= ?1 AND timestamp_ms < ?2 ORDER BY timestamp_ms, block_number LIMIT ?3",
+        )?;
+        let rows = statement
+            .query_map(params![start, end, (limit + 1) as i64], |row| {
+                Ok(ReplayBlock {
+                    timestamp_ms: row.get(0)?,
+                    block_number: row.get(1)?,
+                    observed_transactions: row.get(2)?,
+                    chain_count: row.get(3)?,
+                })
+            })?
+            .collect::<duckdb::Result<Vec<_>>>()?;
+        let truncated = rows.len() > limit;
+        Ok((rows.into_iter().take(limit).collect(), truncated))
     }
 }
 

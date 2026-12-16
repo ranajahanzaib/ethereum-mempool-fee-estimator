@@ -26,11 +26,56 @@ fn snapshot() -> (tempfile::TempDir, std::path::PathBuf) {
         CREATE TABLE summary_hour AS SELECT * FROM summary_second;
         CREATE TABLE summary_day AS SELECT * FROM summary_second;
         CREATE TABLE summary_block AS SELECT * FROM summary_second;
+        CREATE TABLE replay_events (
+            bucket BIGINT, event_kind VARCHAR, tx_type VARCHAR, fee_band VARCHAR,
+            event_count BIGINT, included_count BIGINT, unknown_count BIGINT, ambiguous_count BIGINT
+        );
+        INSERT INTO replay_events VALUES
+          (60000, 'arrival', '2', '1_to_5_gwei', 4, 3, 1, 0),
+          (60000, 'inclusion', '2', '1_to_5_gwei', 2, 2, 0, 0),
+          (120000, 'arrival', '0', 'unknown', 1, 1, 0, 1);
+        CREATE TABLE replay_blocks (
+            timestamp_ms BIGINT, block_number BIGINT, observed_transactions BIGINT, chain_count BIGINT
+        );
+        INSERT INTO replay_blocks VALUES (120000, 10, 2, 1), (180000, 11, 1, 1);
     ",
         )
         .unwrap();
     drop(connection);
     (dir, path)
+}
+
+#[test]
+fn replay_queries_filter_dates_types_and_events_with_bounds() {
+    let (_dir, path) = snapshot();
+    let store = AnalyticsStore::open(path, 1).unwrap();
+    let periods = store.replay_periods().unwrap();
+    assert_eq!(periods.len(), 1);
+    assert_eq!(periods[0].date, "1970-01-01");
+    let (rows, truncated) = store
+        .replay_events(0, 180_000, Some("arrival"), Some("2"), 10)
+        .unwrap();
+    assert!(!truncated);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].event_count, 4);
+    let (blocks, _) = store.replay_blocks(100_000, 200_000, 10).unwrap();
+    assert_eq!(blocks[0].block_number, 10);
+    assert!(
+        store
+            .replay_events(0, 6 * 60 * 60 * 1_000 + 1, None, None, 10)
+            .is_err()
+    );
+    assert!(
+        store
+            .replay_events(
+                0,
+                1000,
+                Some("arrival'; DROP TABLE replay_events; --"),
+                None,
+                10
+            )
+            .is_err()
+    );
 }
 
 #[test]
