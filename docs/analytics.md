@@ -87,3 +87,7 @@ guarantee for cold queries or concurrent workloads.
 A second-level query spanning 10,000 seconds returned 9,996 rows. Across
 20 warm iterations, p50 was 18.154 ms and p95 was 21.133 ms. This used one
 connection with 10 query threads on the same machine.
+
+Format 4 adds the indexed transaction and observation tables used by the
+[transaction explorer](transaction-explorer.md). Rebuild older stores before
+starting the API with this version.

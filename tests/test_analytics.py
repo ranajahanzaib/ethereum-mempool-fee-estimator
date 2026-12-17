@@ -27,12 +27,12 @@ def test_indexed_summaries_and_partitioned_exports(tmp_path):
     result = build_analytics(tmp_path)
     assert result["input_rows"] == 8
     assert result["valid_observation_rows"] == 7
-    assert result["summary_rows"] == {"second": 4, "minute": 3, "hour": 3, "day": 3, "block": 3, "replay_events": 2, "replay_blocks": 0, "pressure_events": 2}
+    assert result["summary_rows"] == {"second": 4, "minute": 3, "hour": 3, "day": 3, "block": 3, "replay_events": 2, "replay_blocks": 0, "pressure_events": 2, "transactions": 0}
     directory = tmp_path / "analytics"
     assert (directory / "parquet" / "resolution=second" / "observation_date=1970-01-01").is_dir()
-    assert json.loads((directory / "manifest.json").read_text())["format_version"] == 3
+    assert json.loads((directory / "manifest.json").read_text())["format_version"] == 4
     with duckdb.connect(str(directory / "analytics.duckdb"), read_only=True) as connection:
-        assert connection.execute("SELECT count(*) FROM duckdb_indexes()").fetchone()[0] == 8
+        assert connection.execute("SELECT count(*) FROM duckdb_indexes()").fetchone()[0] == 12
         assert connection.execute(
             "SELECT sum(observed_transactions) FROM read_parquet(?, hive_partitioning=true)",
             [str(directory / "parquet" / "resolution=second" / "**" / "*.parquet")],
@@ -163,3 +163,30 @@ def test_empty_valid_observations_and_unknown_blocks(tmp_path):
         summary = store.query("second", 0, 2000)["rows"][0]
         assert summary["unknown_outcome_transactions"] == 1
         assert summary["delay_p50_ms"] is None
+
+
+def test_transaction_index_preserves_sources_conflicts_and_nonce_families(tmp_path):
+    a, b, c = ("0x" + digit * 64 for digit in "abc")
+    base = {"chain_id": "1", "sender": "0x123", "nonce": "7", "tx_type": "2",
+            "max_fee_wei": "100", "priority_fee_wei": "10", "gas_limit": "21000"}
+    write_partition(tmp_path, "a.parquet", [
+        {**base, **row(60000, 10, -5), "tx_hash": a, "sources": "a", "block_timestamp_ms": 61000},
+        {**base, **row(60001, 10, -6), "tx_hash": a, "sources": "b", "block_timestamp_ms": 61000},
+        {**base, **row(62000, 0, None), "tx_hash": b, "sources": None, "max_fee_wei": "200"},
+        {**base, **row(63000, 12, 50), "tx_hash": c, "sources": "a"},
+        {**base, **row(63001, 13, 60), "tx_hash": c, "sources": "b"},
+        {**base, **row(64000, 10, 10), "tx_hash": "invalid", "sources": "a"},
+    ])
+    build_analytics(tmp_path)
+    with duckdb.connect(str(tmp_path / "analytics" / "analytics.duckdb"), read_only=True) as conn:
+        rows = conn.execute("""
+            SELECT tx_hash, observed_at_ms, fee_cap_wei, observation_count, source_count,
+                   block_number, original_delay_ms, duration_lower_bound_ms, outcome, label_quality
+            FROM transactions ORDER BY tx_hash
+        """).fetchall()
+        assert rows == [
+            (a, 60000, "100", 2, 2, 10, -5, 0, "included", "timing_ambiguous"),
+            (b, 62000, "200", 1, 0, None, None, None, "unknown_outcome", "outcome_unknown"),
+            (c, 63000, "100", 2, 2, None, None, None, "conflicting_block_metadata", "conflicting"),
+        ]
+        assert conn.execute("SELECT count(*) FROM transactions WHERE chain_id='1' AND sender='0x123' AND nonce='7'").fetchone()[0] == 3

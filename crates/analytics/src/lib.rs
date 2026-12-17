@@ -9,6 +9,9 @@ use std::{
 };
 use thiserror::Error;
 
+mod transactions;
+pub use transactions::{Transaction, TransactionDetail, TransactionFilter, TransactionPage};
+
 pub const MAX_QUERY_ROWS: usize = 10_000;
 pub const MAX_REPLAY_ROWS: usize = 5_000;
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -183,6 +186,8 @@ impl AnalyticsStore {
         first.prepare("SELECT bucket, event_kind, tx_type, fee_band, event_count, included_count, unknown_count, ambiguous_count FROM replay_events LIMIT 0")?;
         first.prepare("SELECT timestamp_ms, block_number, observed_transactions, chain_count FROM replay_blocks LIMIT 0")?;
         first.prepare("SELECT bucket, kind, fee_band, tx_type, source, records, gas, gas_known FROM pressure_events LIMIT 0")?;
+        first.prepare("SELECT chain_id, tx_hash, observed_at_ms, sender, nonce, fee_cap_wei FROM transactions LIMIT 0")?;
+        first.prepare("SELECT chain_id, tx_hash, observed_at_ms, source FROM transaction_observations LIMIT 0")?;
         let mut connections = Vec::with_capacity(connection_count);
         for _ in 1..connection_count {
             connections.push(first.try_clone()?);

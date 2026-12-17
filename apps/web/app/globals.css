@@ -1234,3 +1234,17 @@ html[data-theme="light"] :is(.segmented button, .icon-button, .timing-export) { 
 }
 .skip-link:focus { transform: none; }
 #workspace-content:focus { outline: none; }
+
+.explorer-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-top: 16px; }
+.explorer-filters label { display: grid; gap: 5px; font-size: 0.85rem; }
+.explorer-filters input, .explorer-filters select, .explorer-actions select { min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: inherit; }
+.explorer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 12px 0; }
+.explorer-actions button, .explorer-filters button, .explorer-table button { cursor: pointer; color: inherit; }
+.explorer-actions button:disabled { cursor: default; opacity: .5; }
+.explorer-actions details { position: relative; }
+.column-choice { display: block; }
+.explorer-table { overflow-x: auto; max-width: 100%; }
+.explorer-table table { border-collapse: collapse; width: 100%; text-align: left; font-size: .85rem; white-space: nowrap; }
+.explorer-table th, .explorer-table td { padding: 9px 12px; border-bottom: 1px solid var(--line); }
+.explorer-table th button { border: 0; background: transparent; font: inherit; font-weight: 600; padding: 0; }
+.reference-card li .hash-value, .reference-card li a { overflow-wrap: anywhere; }

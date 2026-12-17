@@ -47,6 +47,8 @@ test("opens the palette and uses keyboard navigation", async ({ page }) => {
 });
 
 test("validates and opens a transaction hash", async ({ page }) => {
+  await page.route("http://localhost:8080/api/v1/transactions/*", route =>
+    route.fulfill({ status: 503, body: "unavailable" }));
   await page.goto("/");
   const search = page.getByRole("textbox", { name: "Transaction hash", exact: true });
   await search.fill("invalid");
@@ -56,7 +58,7 @@ test("validates and opens a transaction hash", async ({ page }) => {
   await search.fill(hash);
   await search.press("Enter");
   await expect(page).toHaveURL("/transactions/" + hash);
-  await expect(page.getByText("Transaction index unavailable")).toBeVisible();
+  await expect(page.getByText("The published transaction index is unavailable.")).toBeVisible();
 });
 
 test("mobile navigation opens and closes without horizontal overflow", async ({ page }) => {

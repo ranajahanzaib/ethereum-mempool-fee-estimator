@@ -1,3 +1,4 @@
+mod explorer;
 mod runtime;
 
 use analytics::{AnalyticsError, AnalyticsStore};
@@ -351,6 +352,8 @@ fn build_app(
         .route("/api/v1/openapi.json", get(openapi))
         .with_state(runtime.clone());
     let replay = Router::new()
+        .route("/api/v1/transactions", get(explorer::search))
+        .route("/api/v1/transactions/{hash}", get(explorer::detail))
         .route("/api/v1/network/pressure", get(pressure))
         .route("/api/v1/replay/periods", get(replay_periods))
         .route("/api/v1/replay/events", get(replay_events))

@@ -1,7 +1,24 @@
-use analytics::{AnalyticsStore, Resolution};
+use analytics::{AnalyticsStore, Resolution, TransactionFilter};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.get(1).is_some_and(|arg| arg == "transactions") {
+        let store = AnalyticsStore::open(&args[0], 1)?;
+        let page = store.transactions(TransactionFilter {
+            sort: "fee_cap_wei",
+            descending: true,
+            limit: 10,
+            ..Default::default()
+        })?;
+        println!("{}", serde_json::to_string(&page)?);
+        return Ok(());
+    }
+    if args.get(1).is_some_and(|arg| arg == "detail") {
+        let store = AnalyticsStore::open(&args[0], 1)?;
+        let detail = store.transaction_detail(&args[2], None)?;
+        println!("{}", serde_json::to_string(&detail)?);
+        return Ok(());
+    }
     if args.get(1).is_some_and(|arg| arg == "pressure") {
         if args.len() != 8 {
             return Err("usage: query_snapshot DATABASE pressure START END MIN_BAND MAX_BAND TYPE_OR_DASH SOURCE_OR_DASH".into());
