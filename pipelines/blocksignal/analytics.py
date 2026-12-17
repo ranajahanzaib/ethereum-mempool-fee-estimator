@@ -13,9 +13,11 @@ from tempfile import TemporaryDirectory
 import duckdb
 import pyarrow.parquet as pq
 
+from .transaction_index import build_transaction_index
+
 RESOLUTIONS = {"second": 1_000, "minute": 60_000, "hour": 3_600_000, "day": 86_400_000, "block": None}
 MAX_QUERY_ROWS = 10_000
-FORMAT_VERSION = 3
+FORMAT_VERSION = 4
 REQUIRED_COLUMNS = {"chain_id", "observed_at_ms", "block_number", "inclusion_delay_ms"}
 
 METRICS = """
@@ -92,7 +94,7 @@ def build_analytics(
         manifest = target / "manifest.json"
         if not manifest.is_file() or not (target / "analytics.duckdb").is_file():
             raise ValueError("refusing to replace a directory without an analytics manifest and database")
-        if json.loads(manifest.read_text()).get("format_version") not in (1, 2, FORMAT_VERSION):
+        if json.loads(manifest.read_text()).get("format_version") not in (1, 2, 3, FORMAT_VERSION):
             raise ValueError("refusing to replace an unrecognized analytics store")
     target.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
@@ -272,6 +274,9 @@ def build_analytics(
             """)
             connection.execute("CREATE INDEX idx_pressure_events_bucket ON pressure_events(bucket)")
 
+            report("Building transaction explorer index")
+            build_transaction_index(connection, paths)
+
             report("Indexing summaries and exporting block partitions")
             counts = {}
             for resolution in RESOLUTIONS:
@@ -280,6 +285,7 @@ def build_analytics(
             counts["replay_events"] = connection.execute("SELECT count(*) FROM replay_events").fetchone()[0]
             counts["replay_blocks"] = connection.execute("SELECT count(*) FROM replay_blocks").fetchone()[0]
             counts["pressure_events"] = connection.execute("SELECT count(*) FROM pressure_events").fetchone()[0]
+            counts["transactions"] = connection.execute("SELECT count(*) FROM transactions").fetchone()[0]
             if counts["block"]:
                 destination = staging / "parquet" / "resolution=block"
                 connection.execute(f"""

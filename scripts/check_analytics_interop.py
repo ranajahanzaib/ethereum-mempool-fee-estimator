@@ -40,6 +40,10 @@ def main():
             "priority_fee_wei": ["1000000000", "0", None, "1000000000", None],
             "gas_limit": ["21000", "21000", None, "30000", None],
             "sources": ["observer-a", "observer-a", None, "observer-b", None],
+            "tx_hash": ["0x" + c * 64 for c in "abcde"],
+            "sender": ["0x123"] * 5,
+            "nonce": ["1", "1", "2", "1", "3"],
+            "max_fee_wei": ["100", "200", None, "300", None],
         }).write_parquet(normalized / "sample.parquet")
         build_analytics(root)
         directory = root / "analytics"
@@ -71,6 +75,16 @@ def main():
                 for c in pressure["cells"]] == [(0, 1, 1, 0), (0, 6, 1, 0), (60000, 1, 0, 1), (60000, 6, 0, 1)]
         assert pressure["cells"][0]["arrival_gas"] == 21000
         assert {s["source"] for s in pressure["sources"]} == {"observer-a", "observer-b"}
+        page = json.loads(subprocess.check_output([
+            query_example, str(directory / "analytics.duckdb"), "transactions",
+        ], text=True))
+        assert page["total"] == 5
+        detail = json.loads(subprocess.check_output([
+            query_example, str(directory / "analytics.duckdb"), "detail", "0x" + "a" * 64,
+        ], text=True))
+        assert len(detail["family"]) == 2
+        assert detail["transaction"]["fee_cap_wei"] == "100"
+        assert detail["observations"][0]["source"] == "observer-a"
         print(f"Matched Python and Rust results for {len(cases)} snapshot queries and pressure aggregates.")
 
 

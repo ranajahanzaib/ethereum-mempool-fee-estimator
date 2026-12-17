@@ -1,4 +1,4 @@
-use analytics::{AnalyticsError, AnalyticsStore, Resolution};
+use analytics::{AnalyticsError, AnalyticsStore, Resolution, TransactionFilter};
 use duckdb::Connection;
 use std::sync::Arc;
 use tempfile::tempdir;
@@ -44,11 +44,77 @@ fn snapshot() -> (tempfile::TempDir, std::path::PathBuf) {
           (60000, 'arrival', 6, '2', 'observer', 4, 84000, 4),
           (60000, 'inclusion', 6, '2', 'observer', 2, 42000, 2),
           (120000, 'arrival', 0, '0', 'unknown', 1, 0, 0);
+        CREATE TABLE transactions (
+            chain_id VARCHAR, tx_hash VARCHAR, observed_at_ms BIGINT, original_observed_at_ms BIGINT,
+            sender VARCHAR, recipient VARCHAR, nonce VARCHAR, tx_type VARCHAR, gas_price_wei VARCHAR,
+            max_fee_wei VARCHAR, priority_fee_wei VARCHAR, gas_limit VARCHAR, value_wei VARCHAR,
+            known_base_fee_wei VARCHAR, base_fee_available_at_ms BIGINT, fee_cap_wei VARCHAR,
+            observation_count BIGINT, source_count BIGINT, block_conflict BOOLEAN, block_number BIGINT,
+            block_timestamp_ms BIGINT, original_delay_ms BIGINT, duration_lower_bound_ms BIGINT,
+            outcome VARCHAR, timing_quality VARCHAR, label_quality VARCHAR
+        );
+        CREATE TABLE transaction_observations (
+            chain_id VARCHAR, tx_hash VARCHAR, observed_at_ms BIGINT, original_observed_at_ms BIGINT,
+            source VARCHAR, block_number BIGINT, block_timestamp_ms BIGINT, original_delay_ms BIGINT
+        );
+        INSERT INTO transactions VALUES
+          ('1', '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 60000, 60000,
+           'sender', NULL, '1', '2', NULL, '100', '10', '21000', NULL, NULL, NULL, '100',
+           2, 2, false, 10, 61000, -5, 0, 'included', 'same_slot_ambiguous', 'timing_ambiguous'),
+          ('1', '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 61000, 61000,
+           'sender', NULL, '1', '2', NULL, '200', '20', '21000', NULL, NULL, NULL, '200',
+           1, 0, false, NULL, NULL, NULL, NULL, 'unknown_outcome', 'unknown', 'outcome_unknown');
+        INSERT INTO transaction_observations VALUES
+          ('1', '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 60000, 60000, 'a', 10, 61000, -5),
+          ('1', '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 60001, 60001, 'b', 10, 61000, -6);
     ",
         )
         .unwrap();
     drop(connection);
     (dir, path)
+}
+
+#[test]
+fn explorer_filters_and_details_preserve_observations_and_family() {
+    let (_dir, path) = snapshot();
+    let store = AnalyticsStore::open(path, 1).unwrap();
+    let page = store
+        .transactions(TransactionFilter {
+            min_fee: Some("100"),
+            max_fee: Some("150"),
+            sort: "fee_cap_wei",
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(page.total, 1);
+    let detail = store
+        .transaction_detail(&page.rows[0].tx_hash, Some("1"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.observations.len(), 2);
+    assert_eq!(detail.family.len(), 2);
+    assert_eq!(detail.transaction.original_delay_ms, Some(-5));
+    assert_eq!(detail.transaction.duration_lower_bound_ms, Some(0));
+    assert!(
+        store
+            .transactions(TransactionFilter {
+                sort: "bad SQL",
+                limit: 10,
+                ..Default::default()
+            })
+            .is_err()
+    );
+    assert!(
+        store
+            .transactions(TransactionFilter {
+                min_fee: Some("01"),
+                limit: 10,
+                ..Default::default()
+            })
+            .is_err()
+    );
+    assert!(store.transaction_detail("invalid", None).is_err());
 }
 
 #[test]
