@@ -9,7 +9,9 @@ use std::{
 };
 use thiserror::Error;
 
+mod historical;
 mod transactions;
+pub use historical::{HistoricalPage, HistoryRange};
 pub use transactions::{Transaction, TransactionDetail, TransactionFilter, TransactionPage};
 
 pub const MAX_QUERY_ROWS: usize = 10_000;
@@ -188,6 +190,8 @@ impl AnalyticsStore {
         first.prepare("SELECT bucket, kind, fee_band, tx_type, source, records, gas, gas_known FROM pressure_events LIMIT 0")?;
         first.prepare("SELECT chain_id, tx_hash, observed_at_ms, sender, nonce, fee_cap_wei FROM transactions LIMIT 0")?;
         first.prepare("SELECT chain_id, tx_hash, observed_at_ms, source FROM transaction_observations LIMIT 0")?;
+        first.prepare("SELECT chain_id FROM pressure_events LIMIT 0")?;
+        first.prepare("SELECT manifest FROM data_metadata LIMIT 0")?;
         let mut connections = Vec::with_capacity(connection_count);
         for _ in 1..connection_count {
             connections.push(first.try_clone()?);
@@ -275,14 +279,27 @@ impl AnalyticsStore {
     }
 
     pub fn replay_periods(&self) -> Result<Vec<ReplayPeriod>, AnalyticsError> {
+        Ok(self.replay_periods_page(1000, 0)?.0)
+    }
+
+    pub fn replay_periods_page(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<ReplayPeriod>, bool), AnalyticsError> {
+        if !(1..=1000).contains(&limit) || offset > 10_000_000 {
+            return Err(AnalyticsError::InvalidQuery(
+                "invalid replay period pagination",
+            ));
+        }
         let lease = self.acquire()?;
         let connection = lease.connection.as_ref().expect("leased connection");
-        let mut statement = connection.prepare(
+        let mut statement = connection.prepare(&format!(
             "SELECT CAST(DATE '1970-01-01' + CAST(bucket // 86400000 AS INTEGER) AS VARCHAR), \
              min(bucket), max(bucket) + 60000, sum(event_count) \
-             FROM replay_events GROUP BY bucket // 86400000 ORDER BY bucket // 86400000",
-        )?;
-        Ok(statement
+             FROM replay_events GROUP BY bucket // 86400000 ORDER BY bucket // 86400000 LIMIT {} OFFSET {offset}", limit + 1
+        ))?;
+        let rows = statement
             .query_map([], |row| {
                 Ok(ReplayPeriod {
                     date: row.get(0)?,
@@ -291,7 +308,9 @@ impl AnalyticsStore {
                     events: row.get(3)?,
                 })
             })?
-            .collect::<duckdb::Result<Vec<_>>>()?)
+            .collect::<duckdb::Result<Vec<_>>>()?;
+        let more = rows.len() > limit;
+        Ok((rows.into_iter().take(limit).collect(), more))
     }
 
     /// Aggregate at most 120 time columns and ten logarithmic fee bands.
@@ -387,6 +406,23 @@ impl AnalyticsStore {
         tx_type: Option<&str>,
         limit: usize,
     ) -> Result<(Vec<ReplayEvent>, bool), AnalyticsError> {
+        self.replay_events_page(start, end, event_kind, tx_type, limit, 0)
+    }
+
+    pub fn replay_events_page(
+        &self,
+        start: i64,
+        end: i64,
+        event_kind: Option<&str>,
+        tx_type: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<ReplayEvent>, bool), AnalyticsError> {
+        if offset > 10_000_000 {
+            return Err(AnalyticsError::InvalidQuery(
+                "replay offset exceeds 10000000",
+            ));
+        }
         if start < 0 || end <= start || end - start > MAX_REPLAY_RANGE_MS {
             return Err(AnalyticsError::InvalidQuery(
                 "replay windows must be positive and at most six hours",
@@ -411,7 +447,7 @@ impl AnalyticsStore {
             kinds.is_empty()
                 || kinds
                     .split(',')
-                    .any(|kind| !["0", "1", "2", "3", "unknown"].contains(&kind))
+                    .any(|kind| !["0", "1", "2", "3", "4", "unknown"].contains(&kind))
         }) {
             return Err(AnalyticsError::InvalidQuery(
                 "transaction type is unsupported",
@@ -419,13 +455,13 @@ impl AnalyticsStore {
         }
         let lease = self.acquire()?;
         let connection = lease.connection.as_ref().expect("leased connection");
-        let mut statement = connection.prepare(
+        let mut statement = connection.prepare(&format!(
             "SELECT bucket, event_kind, tx_type, fee_band, event_count, included_count, unknown_count, ambiguous_count \
              FROM replay_events WHERE bucket >= ?1 AND bucket < ?2 \
              AND (CAST(?3 AS VARCHAR) IS NULL OR list_contains(string_split(?3, ','), event_kind)) \
              AND (CAST(?4 AS VARCHAR) IS NULL OR list_contains(string_split(?4, ','), tx_type)) \
-             ORDER BY bucket, event_kind, tx_type, fee_band LIMIT ?5",
-        )?;
+             ORDER BY bucket, event_kind, tx_type, fee_band LIMIT ?5 OFFSET {offset}"
+        ))?;
         let rows = statement
             .query_map(
                 params![start, end, event_kind, tx_type, (limit + 1) as i64],
@@ -453,6 +489,21 @@ impl AnalyticsStore {
         end: i64,
         limit: usize,
     ) -> Result<(Vec<ReplayBlock>, bool), AnalyticsError> {
+        self.replay_blocks_page(start, end, limit, 0)
+    }
+
+    pub fn replay_blocks_page(
+        &self,
+        start: i64,
+        end: i64,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<ReplayBlock>, bool), AnalyticsError> {
+        if offset > 10_000_000 {
+            return Err(AnalyticsError::InvalidQuery(
+                "replay offset exceeds 10000000",
+            ));
+        }
         if start < 0 || end <= start || end - start > MAX_BLOCK_RANGE_MS {
             return Err(AnalyticsError::InvalidQuery(
                 "block range must be positive and at most seven days",
@@ -465,10 +516,10 @@ impl AnalyticsStore {
         }
         let lease = self.acquire()?;
         let connection = lease.connection.as_ref().expect("leased connection");
-        let mut statement = connection.prepare(
+        let mut statement = connection.prepare(&format!(
             "SELECT timestamp_ms, block_number, observed_transactions, chain_count FROM replay_blocks \
-             WHERE timestamp_ms >= ?1 AND timestamp_ms < ?2 ORDER BY timestamp_ms, block_number LIMIT ?3",
-        )?;
+             WHERE timestamp_ms >= ?1 AND timestamp_ms < ?2 ORDER BY timestamp_ms, block_number LIMIT ?3 OFFSET {offset}"
+        ))?;
         let rows = statement
             .query_map(params![start, end, (limit + 1) as i64], |row| {
                 Ok(ReplayBlock {

@@ -91,3 +91,6 @@ connection with 10 query threads on the same machine.
 Format 4 adds the indexed transaction and observation tables used by the
 [transaction explorer](transaction-explorer.md). Rebuild older stores before
 starting the API with this version.
+
+Format 5 adds chain aware pressure aggregates and stored snapshot metadata.
+See the [historical API](historical-api.md) for endpoint and pagination details.

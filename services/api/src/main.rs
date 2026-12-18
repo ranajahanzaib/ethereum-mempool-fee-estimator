@@ -1,4 +1,5 @@
 mod explorer;
+mod historical;
 mod runtime;
 
 use analytics::{AnalyticsError, AnalyticsStore};
@@ -63,6 +64,14 @@ struct ReplayRange {
     start_ms: i64,
     end_ms: i64,
     limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct PeriodPage {
+    limit: Option<usize>,
+    offset: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -73,6 +82,7 @@ struct ReplayEventsRange {
     event: Option<String>,
     tx_type: Option<String>,
     limit: Option<usize>,
+    offset: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -114,18 +124,25 @@ async fn pressure(
 
 async fn replay_periods(
     State(store): State<Option<Arc<AnalyticsStore>>>,
+    Query(q): Query<PeriodPage>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let store = store.ok_or_else(replay_unavailable)?;
-    let result = tokio::task::spawn_blocking(move || store.replay_periods())
-        .await
-        .map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "replay query failed".into(),
-            )
-        })?;
+    let offset = q.offset.unwrap_or(0);
+    let result = tokio::task::spawn_blocking(move || {
+        store.replay_periods_page(q.limit.unwrap_or(500), offset)
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "replay query failed".into(),
+        )
+    })?;
     result
-        .map(|rows| Json(serde_json::json!({"rows": rows})))
+        .map(|(rows, more)| {
+            let next_offset = more.then_some(offset + rows.len());
+            Json(serde_json::json!({"rows": rows, "next_offset": next_offset}))
+        })
         .map_err(replay_error)
 }
 
@@ -134,13 +151,15 @@ async fn replay_events(
     Query(query): Query<ReplayEventsRange>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let store = store.ok_or_else(replay_unavailable)?;
+    let offset = query.offset.unwrap_or(0);
     let result = tokio::task::spawn_blocking(move || {
-        store.replay_events(
+        store.replay_events_page(
             query.start_ms,
             query.end_ms,
             query.event.as_deref(),
             query.tx_type.as_deref(),
             query.limit.unwrap_or(5000),
+            query.offset.unwrap_or(0),
         )
     })
     .await
@@ -151,7 +170,10 @@ async fn replay_events(
         )
     })?;
     result
-        .map(|(rows, truncated)| Json(serde_json::json!({"rows": rows, "truncated": truncated})))
+        .map(|(rows, truncated)| {
+            let next_offset = truncated.then_some(offset + rows.len());
+            Json(serde_json::json!({"rows": rows, "truncated": truncated, "next_offset": next_offset}))
+        })
         .map_err(replay_error)
 }
 
@@ -160,8 +182,14 @@ async fn replay_blocks(
     Query(query): Query<ReplayRange>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let store = store.ok_or_else(replay_unavailable)?;
+    let offset = query.offset.unwrap_or(0);
     let result = tokio::task::spawn_blocking(move || {
-        store.replay_blocks(query.start_ms, query.end_ms, query.limit.unwrap_or(5000))
+        store.replay_blocks_page(
+            query.start_ms,
+            query.end_ms,
+            query.limit.unwrap_or(5000),
+            offset,
+        )
     })
     .await
     .map_err(|_| {
@@ -171,14 +199,17 @@ async fn replay_blocks(
         )
     })?;
     result
-        .map(|(rows, truncated)| Json(serde_json::json!({"rows": rows, "truncated": truncated})))
+        .map(|(rows, truncated)| {
+            let next_offset = truncated.then_some(offset + rows.len());
+            Json(serde_json::json!({"rows": rows, "truncated": truncated, "next_offset": next_offset}))
+        })
         .map_err(replay_error)
 }
 
 fn replay_unavailable() -> (StatusCode, String) {
     (
         StatusCode::SERVICE_UNAVAILABLE,
-        "historical replay analytics are unavailable; build the analytics store first".into(),
+        "historical analytics are unavailable; build the analytics store first".into(),
     )
 }
 fn replay_error(error: AnalyticsError) -> (StatusCode, String) {
@@ -186,7 +217,7 @@ fn replay_error(error: AnalyticsError) -> (StatusCode, String) {
         AnalyticsError::InvalidQuery(message) => (StatusCode::BAD_REQUEST, message.into()),
         _ => (
             StatusCode::SERVICE_UNAVAILABLE,
-            "historical replay query is unavailable".into(),
+            "historical analytics query is unavailable".into(),
         ),
     }
 }
@@ -354,8 +385,18 @@ fn build_app(
     let replay = Router::new()
         .route("/api/v1/transactions", get(explorer::search))
         .route("/api/v1/transactions/{hash}", get(explorer::detail))
+        .route(
+            "/api/v1/transactions/{hash}/{kind}",
+            get(historical::transaction_history),
+        )
         .route("/api/v1/network/pressure", get(pressure))
+        .route("/api/v1/network/{metric}", get(historical::network))
+        .route("/api/v1/data/manifest", get(historical::manifest))
+        .route("/api/v1/data/status", get(historical::status))
+        .route("/api/v1/data/{metric}", get(historical::data_days))
         .route("/api/v1/replay/periods", get(replay_periods))
+        .route("/api/v1/replay/session", post(historical::session))
+        .route("/api/v1/replay/snapshot", get(historical::snapshot))
         .route("/api/v1/replay/events", get(replay_events))
         .route("/api/v1/replay/blocks", get(replay_blocks))
         .layer(middleware::from_fn_with_state(
@@ -505,6 +546,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(periods.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn historical_routes_report_unavailable_store() {
+        let (app, _) = test_app();
+        for path in [
+            "/api/v1/network/overview?start_ms=0&end_ms=60000",
+            "/api/v1/data/coverage?start_ms=0&end_ms=86400000",
+            "/api/v1/data/manifest",
+            "/api/v1/replay/snapshot?session_id=0%3A60000&at_ms=0",
+        ] {
+            assert_eq!(
+                app.clone()
+                    .oneshot(request("GET", path, ""))
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
+        let status = app
+            .clone()
+            .oneshot(request("GET", "/api/v1/data/status", ""))
+            .await
+            .unwrap();
+        assert_eq!(status.status(), StatusCode::OK);
+        let invalid = app
+            .oneshot(request(
+                "POST",
+                "/api/v1/replay/session",
+                r#"{"start_ms":1,"end_ms":60000}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

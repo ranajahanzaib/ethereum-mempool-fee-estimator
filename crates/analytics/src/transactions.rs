@@ -1,5 +1,5 @@
 //! Bounded transaction explorer queries over the published observation index.
-use super::{AnalyticsError, AnalyticsStore};
+use super::{AnalyticsError, AnalyticsStore, HistoricalPage, historical::json_rows};
 use duckdb::{Row, params};
 use serde::Serialize;
 
@@ -119,6 +119,12 @@ pub struct TransactionDetail {
     pub congestion: Option<Congestion>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct TransactionHistory {
+    pub transaction: Transaction,
+    pub page: HistoricalPage,
+}
+
 fn valid_hash(hash: &str) -> bool {
     hash.len() == 66 && hash.starts_with("0x") && hash[2..].bytes().all(|c| c.is_ascii_hexdigit())
 }
@@ -130,7 +136,83 @@ fn valid_decimal(value: &str) -> bool {
         && (value == "0" || !value.starts_with('0'))
 }
 
+fn find_transaction(
+    conn: &duckdb::Connection,
+    hash: &str,
+    chain: Option<&str>,
+) -> Result<Option<Transaction>, AnalyticsError> {
+    if !valid_hash(hash) || chain.is_some_and(|v| v.len() > 128) {
+        return Err(AnalyticsError::InvalidQuery(
+            "invalid transaction hash or chain",
+        ));
+    }
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM transactions WHERE tx_hash = lower(?1)
+        AND (CAST(?2 AS VARCHAR) IS NULL OR chain_id = ?2) ORDER BY chain_id LIMIT 2"
+    ))?;
+    let mut rows = stmt
+        .query_map(params![hash, chain], transaction)?
+        .collect::<duckdb::Result<Vec<_>>>()?;
+    if rows.len() > 1 {
+        return Err(AnalyticsError::InvalidQuery(
+            "select a chain for this transaction hash",
+        ));
+    }
+    Ok(rows.pop())
+}
+
 impl AnalyticsStore {
+    /// Return a page of recorded observations or same nonce candidates.
+    pub fn transaction_history(
+        &self,
+        hash: &str,
+        chain: Option<&str>,
+        kind: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Option<TransactionHistory>, AnalyticsError> {
+        if !(1..=1000).contains(&limit)
+            || offset > 10_000_000
+            || !["lifecycle", "replacements"].contains(&kind)
+        {
+            return Err(AnalyticsError::InvalidQuery(
+                "invalid transaction history pagination",
+            ));
+        }
+        let lease = self.acquire()?;
+        let conn = lease.connection.as_ref().expect("leased connection");
+        let Some(tx) = find_transaction(conn, hash, chain)? else {
+            return Ok(None);
+        };
+        let sql = if kind == "lifecycle" {
+            "SELECT observed_at_ms, original_observed_at_ms, source, block_number, block_timestamp_ms,
+             original_delay_ms FROM transaction_observations WHERE chain_id = ?1 AND tx_hash = lower(?2)
+             ORDER BY observed_at_ms, source NULLS LAST, block_number NULLS LAST"
+        } else {
+            "SELECT * FROM transactions WHERE chain_id = ?1 AND sender = ?3 AND nonce = ?4 AND tx_hash != lower(?2)
+             ORDER BY observed_at_ms, tx_hash"
+        };
+        let sql = format!(
+            "SELECT * FROM ({sql}) t LIMIT {} OFFSET {}",
+            limit + 1,
+            offset
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let raw = if kind == "lifecycle" {
+            json_rows(&mut stmt, params![tx.chain_id, hash])?
+        } else {
+            json_rows(&mut stmt, params![tx.chain_id, hash, tx.sender, tx.nonce])?
+        };
+        let more = raw.len() > limit;
+        let rows = raw.into_iter().take(limit).collect();
+        Ok(Some(TransactionHistory {
+            transaction: tx,
+            page: HistoricalPage {
+                rows,
+                next_offset: more.then_some(offset + limit),
+            },
+        }))
+    }
     pub fn transactions(
         &self,
         f: TransactionFilter<'_>,
@@ -240,24 +322,9 @@ impl AnalyticsStore {
         hash: &str,
         chain: Option<&str>,
     ) -> Result<Option<TransactionDetail>, AnalyticsError> {
-        if !valid_hash(hash) || chain.is_some_and(|v| v.len() > 128) {
-            return Err(AnalyticsError::InvalidQuery("invalid transaction hash"));
-        }
         let lease = self.acquire()?;
         let conn = lease.connection.as_ref().expect("leased connection");
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM transactions WHERE tx_hash = lower(?1)
-            AND (CAST(?2 AS VARCHAR) IS NULL OR chain_id = ?2) ORDER BY chain_id LIMIT 2"
-        ))?;
-        let mut rows = stmt
-            .query_map(params![hash, chain], transaction)?
-            .collect::<duckdb::Result<Vec<_>>>()?;
-        if rows.len() > 1 {
-            return Err(AnalyticsError::InvalidQuery(
-                "select a chain for this transaction hash",
-            ));
-        }
-        let Some(tx) = rows.pop() else {
+        let Some(tx) = find_transaction(conn, hash, chain)? else {
             return Ok(None);
         };
         let mut stmt = conn.prepare("SELECT observed_at_ms, original_observed_at_ms, source, block_number,
