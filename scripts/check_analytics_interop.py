@@ -85,6 +85,15 @@ def main():
         assert len(detail["family"]) == 2
         assert detail["transaction"]["fee_cap_wei"] == "100"
         assert detail["observations"][0]["source"] == "observer-a"
+        for metric in ("overview", "congestion", "arrival-rate", "fee-distribution", "inclusion-times", "sources"):
+            page = json.loads(subprocess.check_output([
+                query_example, str(directory / "analytics.duckdb"), "network", metric,
+            ], text=True))
+            assert page["rows"], metric
+        manifest = json.loads(subprocess.check_output([
+            query_example, str(directory / "analytics.duckdb"), "manifest",
+        ], text=True))
+        assert manifest["format_version"] == 5
         print(f"Matched Python and Rust results for {len(cases)} snapshot queries and pressure aggregates.")
 
 

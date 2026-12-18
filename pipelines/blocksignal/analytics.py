@@ -17,7 +17,7 @@ from .transaction_index import build_transaction_index
 
 RESOLUTIONS = {"second": 1_000, "minute": 60_000, "hour": 3_600_000, "day": 86_400_000, "block": None}
 MAX_QUERY_ROWS = 10_000
-FORMAT_VERSION = 4
+FORMAT_VERSION = 5
 REQUIRED_COLUMNS = {"chain_id", "observed_at_ms", "block_number", "inclusion_delay_ms"}
 
 METRICS = """
@@ -94,7 +94,7 @@ def build_analytics(
         manifest = target / "manifest.json"
         if not manifest.is_file() or not (target / "analytics.duckdb").is_file():
             raise ValueError("refusing to replace a directory without an analytics manifest and database")
-        if json.loads(manifest.read_text()).get("format_version") not in (1, 2, 3, FORMAT_VERSION):
+        if json.loads(manifest.read_text()).get("format_version") not in (1, 2, 3, 4, FORMAT_VERSION):
             raise ValueError("refusing to replace an unrecognized analytics store")
     target.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
@@ -257,20 +257,20 @@ def build_analytics(
                         WHEN priority_fee_wei < 1000000000000 THEN 8 ELSE 9 END AS pressure_band
                     FROM ({replay_observations})
                 ), events AS (
-                    SELECT (observed_at_ms // 60000) * 60000 AS bucket, 'arrival' AS kind,
+                    SELECT (observed_at_ms // 60000) * 60000 AS bucket, chain_id, 'arrival' AS kind,
                            pressure_band AS fee_band, tx_type, source_value, gas_limit
                     FROM classified WHERE observed_at_ms >= 0
                     UNION ALL
-                    SELECT (block_timestamp_ms // 60000) * 60000 AS bucket, 'inclusion' AS kind,
+                    SELECT (block_timestamp_ms // 60000) * 60000 AS bucket, chain_id, 'inclusion' AS kind,
                            pressure_band AS fee_band, tx_type, source_value, gas_limit
                     FROM classified WHERE block_number > 0 AND block_timestamp_ms >= 0
                 )
-                SELECT bucket, kind, fee_band, COALESCE(tx_type, 'unknown') AS tx_type,
+                SELECT bucket, chain_id, kind, fee_band, COALESCE(tx_type, 'unknown') AS tx_type,
                        COALESCE(NULLIF(source_value, ''), 'unknown') AS source,
                        count(*) AS records,
                        sum(CASE WHEN gas_limit >= 0 AND isfinite(gas_limit) THEN gas_limit ELSE 0 END) AS gas,
                        count(*) FILTER (WHERE gas_limit >= 0 AND isfinite(gas_limit)) AS gas_known
-                FROM events GROUP BY bucket, kind, fee_band, tx_type, source
+                FROM events GROUP BY bucket, chain_id, kind, fee_band, tx_type, source
             """)
             connection.execute("CREATE INDEX idx_pressure_events_bucket ON pressure_events(bucket)")
 
@@ -293,6 +293,14 @@ def build_analytics(
                     TO {_literal(str(destination))}
                     (FORMAT PARQUET, PARTITION_BY (observation_date), COMPRESSION ZSTD)
                 """)
+            metadata = {
+                "format_version": FORMAT_VERSION, "duckdb_version": duckdb.__version__,
+                "source_partitions": [{"name": path.name, "bytes": path.stat().st_size} for path in paths],
+                "input_rows": total, "valid_observation_rows": valid, "summary_rows": counts,
+                "time_basis": "observer timestamp in UTC milliseconds",
+            }
+            connection.execute("CREATE TABLE data_metadata (manifest VARCHAR NOT NULL)")
+            connection.execute("INSERT INTO data_metadata VALUES (?)", [json.dumps(metadata)])
             connection.execute("CHECKPOINT")
         finally:
             connection.close()

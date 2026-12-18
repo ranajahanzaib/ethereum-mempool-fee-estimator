@@ -27,12 +27,12 @@ def test_indexed_summaries_and_partitioned_exports(tmp_path):
     result = build_analytics(tmp_path)
     assert result["input_rows"] == 8
     assert result["valid_observation_rows"] == 7
-    assert result["summary_rows"] == {"second": 4, "minute": 3, "hour": 3, "day": 3, "block": 3, "replay_events": 2, "replay_blocks": 0, "pressure_events": 2, "transactions": 0}
+    assert result["summary_rows"] == {"second": 4, "minute": 3, "hour": 3, "day": 3, "block": 3, "replay_events": 2, "replay_blocks": 0, "pressure_events": 3, "transactions": 0}
     directory = tmp_path / "analytics"
     assert (directory / "parquet" / "resolution=second" / "observation_date=1970-01-01").is_dir()
-    assert json.loads((directory / "manifest.json").read_text())["format_version"] == 4
+    assert json.loads((directory / "manifest.json").read_text())["format_version"] == 5
     with duckdb.connect(str(directory / "analytics.duckdb"), read_only=True) as connection:
-        assert connection.execute("SELECT count(*) FROM duckdb_indexes()").fetchone()[0] == 12
+        assert connection.execute("SELECT count(*) FROM duckdb_indexes()").fetchone()[0] == 13
         assert connection.execute(
             "SELECT sum(observed_transactions) FROM read_parquet(?, hive_partitioning=true)",
             [str(directory / "parquet" / "resolution=second" / "**" / "*.parquet")],

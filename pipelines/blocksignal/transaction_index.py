@@ -86,3 +86,4 @@ def build_transaction_index(connection: duckdb.DuckDBPyConnection, paths: list[P
     connection.execute("CREATE INDEX idx_transactions_seen ON transactions(observed_at_ms)")
     connection.execute("CREATE INDEX idx_transactions_family ON transactions(chain_id, sender, nonce)")
     connection.execute("CREATE INDEX idx_observations_hash ON transaction_observations(tx_hash)")
+    connection.execute("CREATE INDEX idx_observations_seen ON transaction_observations(observed_at_ms)")
